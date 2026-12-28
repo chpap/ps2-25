@@ -1,0 +1,505 @@
+#
+# Program for system_tb.sv: runs from the ROM socket and tries every part of the
+# system board. It writes a step number to port 80h before each step. At the end it
+# writes AAh, or FFh as soon as something is wrong.
+#
+        .code16
+        .arch   i286                    # or as makes 386 long jumps
+        .intel_syntax noprefix
+        .text
+
+        .equ    ROM_SEG, 0xF000         # this file is the upper 64 KB of the ROM
+        .equ    RESUME, 0x0500          # RAM: which step a CPU reset goes on with
+        .equ    TICKS, 0x0502           # RAM: interrupts counted by the handlers
+        .equ    CLOCKS, 0x0504
+        .equ    NMIS, 0x0506
+        .equ    BUFFER, 0x1001          # an odd address on purpose
+
+        .macro  STEP n
+        mov     al, \n
+        out     0x80, al
+        .endm
+
+        .macro  WAIT_CARD
+        out     0xED, al                # a port with nothing on it
+        .endm
+
+start:  cli
+        xor     ax, ax
+        mov     ds, ax
+        mov     es, ax
+        mov     ss, ax
+        mov     sp, 0x4000
+        cld
+
+        # After a CPU reset the RAM still says where to go on
+        in      al, 0x70                # only to have a read of a write-only port
+        cmp     word ptr [RESUME], 0x1234
+        je      after_shutdown
+        cmp     word ptr [RESUME], 0x5678
+        jne     cold
+        jmp     after_port_92
+
+fail:   mov     al, 0xFF
+        out     0x80, al
+        hlt
+        jmp     fail
+
+cold:
+        #
+        # 1: RAM. Words, bytes and a word at an odd address
+        #
+        STEP    0x01
+        mov     di, 0x0600
+        mov     word ptr [di], 0x1234
+        mov     byte ptr [di+1], 0x56
+        cmp     word ptr [di], 0x5634
+        jne     fail
+        mov     byte ptr [di], 0x78
+        cmp     word ptr [di], 0x5678
+        jne     fail
+        mov     word ptr [di+3], 0x9ABC
+        cmp     byte ptr [di+3], 0xBC
+        jne     fail
+        cmp     byte ptr [di+4], 0x9A
+        jne     fail
+        cmp     word ptr [di+3], 0x9ABC
+        jne     fail
+        # The last word of 256 KB is separate from the first, and past it reads FFFF
+        mov     word ptr [0], 0x1111
+        mov     ax, 0x3000
+        mov     es, ax
+        mov     word ptr es:[0xFFFE], 0x2222
+        cmp     word ptr [0], 0x1111
+        jne     fail
+        mov     ax, 0x4000
+        mov     es, ax
+        mov     word ptr es:[0], 0x3333
+        cmp     word ptr es:[0], 0xFFFF
+        jne     fail
+        cmp     word ptr [0], 0x1111
+        jne     fail
+
+        #
+        # 2: the lower half of the ROM
+        #
+        STEP    0x02
+        mov     ax, 0xE000
+        mov     es, ax
+        cmp     word ptr es:[0], 0xA55A
+        jne     fail
+        cmp     byte ptr es:[1], 0xA5
+        jne     fail
+
+        #
+        # 3: DMA page registers: bytes, and words that become two byte cycles
+        #
+        STEP    0x03
+        mov     al, 0x5A
+        out     0x84, al
+        mov     al, 0xA5
+        out     0x85, al
+        in      al, 0x84
+        cmp     al, 0x5A
+        jne     fail1
+        in      al, 0x85
+        cmp     al, 0xA5
+        jne     fail1
+        in      ax, 0x84
+        cmp     ax, 0xA55A
+        jne     fail1
+        mov     ax, 0x1357
+        out     0x88, ax
+        in      al, 0x89
+        cmp     al, 0x13
+        jne     fail1
+        in      al, 0x88
+        cmp     al, 0x57
+        jne     fail1
+        mov     ax, 0x2468              # odd port
+        out     0x8D, ax
+        in      ax, 0x8D
+        cmp     ax, 0x2468
+        jne     fail1
+        jmp     step4
+fail1:  jmp     fail
+
+        #
+        # 4: A20. The bench has pulled the 8042's pin low, so port 92h decides
+        #
+step4:  STEP    0x04
+        mov     word ptr [0x0510], 0xBEEF
+        mov     ax, 0xFFFF
+        mov     es, ax
+        cmp     word ptr es:[0x0520], 0xBEEF    # wraps to 000510
+        jne     fail1
+        in      al, 0x92
+        or      al, 0x02
+        out     0x92, al
+        cmp     word ptr es:[0x0520], 0xFFFF    # 100510, nothing there
+        jne     fail1
+        in      al, 0x92
+        and     al, 0x03
+        cmp     al, 0x02
+        jne     fail1
+
+        #
+        # 5: setup RAM and calendar
+        #
+        STEP    0x05
+        mov     ax, 0x5A40
+        call    cmos_write
+        mov     ax, 0xC341
+        call    cmos_write
+        mov     al, 0x40
+        call    cmos_read
+        cmp     al, 0x5A
+        jne     fail1
+        mov     al, 0x41
+        call    cmos_read
+        cmp     al, 0xC3
+        jne     fail1
+        # The password area disappears once port 92h bit 3 is set
+        mov     ax, 0x7738
+        call    cmos_write
+        mov     al, 0x38
+        call    cmos_read
+        cmp     al, 0x77
+        jne     fail1
+        in      al, 0x92
+        or      al, 0x08
+        out     0x92, al
+        mov     al, 0x38
+        call    cmos_read
+        cmp     al, 0xFF
+        jne     fail1
+        mov     al, 0x40
+        call    cmos_read
+        cmp     al, 0x5A
+        jne     fail1
+
+        #
+        # 6: interrupts. The timer comes through the first 8259A and the
+        # clock/calendar through both
+        #
+        STEP    0x06
+        mov     word ptr [TICKS], 0
+        mov     word ptr [CLOCKS], 0
+        mov     word ptr [NMIS], 0
+        mov     word ptr [0x08*4], offset timer_int
+        mov     word ptr [0x08*4+2], ROM_SEG
+        mov     word ptr [0x70*4], offset clock_int
+        mov     word ptr [0x70*4+2], ROM_SEG
+        mov     word ptr [0x02*4], offset nmi_int
+        mov     word ptr [0x02*4+2], ROM_SEG
+
+        mov     al, 0x11
+        out     0x20, al
+        out     0xA0, al
+        mov     al, 0x08
+        out     0x21, al
+        mov     al, 0x70
+        out     0xA1, al
+        mov     al, 0x04
+        out     0x21, al
+        mov     al, 0x02
+        out     0xA1, al
+        mov     al, 0x01
+        out     0x21, al
+        out     0xA1, al
+        mov     al, 0xFA                # timer and cascade
+        out     0x21, al
+        mov     al, 0xFE                # clock/calendar
+        out     0xA1, al
+        in      al, 0x21
+        cmp     al, 0xFA
+        jne     fail2
+        in      al, 0xA1
+        cmp     al, 0xFE
+        jne     fail2
+
+        mov     al, 0x34                # timer 0, mode 2, every 200 periods
+        out     0x43, al
+        mov     al, 200
+        out     0x40, al
+        xor     al, al
+        out     0x40, al
+        sti
+1:      hlt
+        cmp     word ptr [TICKS], 5
+        jb      1b
+
+        mov     ax, 0x260A              # clock/calendar, 1024 Hz
+        call    cmos_write
+        mov     ax, 0x420B
+        call    cmos_write
+        mov     al, 0x0C
+        call    cmos_read
+2:      hlt
+        cmp     word ptr [CLOCKS], 3
+        jb      2b
+        mov     ax, 0x020B
+        call    cmos_write
+        cli
+        jmp     step7
+fail2:  jmp     fail
+
+        #
+        # 7: timer 1 moves the refresh bit, and timer 2 counts behind its gate
+        #
+step7:  STEP    0x07
+        mov     al, 0x54                # timer 1, mode 2, every 18 periods
+        out     0x43, al
+        mov     al, 18
+        out     0x41, al
+        mov     bx, 4                   # bit 4 has to change four times
+        mov     cx, 2000
+        in      al, 0x61
+        and     al, 0x10
+        mov     ah, al
+1:      in      al, 0x61
+        and     al, 0x10
+        cmp     al, ah
+        loope   1b
+        je      fail2
+        mov     ah, al
+        dec     bx
+        jnz     1b
+
+        mov     al, 0xB0                # timer 2, mode 0: output rises at the end
+        out     0x43, al
+        mov     al, 0x40
+        out     0x42, al
+        xor     al, al
+        out     0x42, al
+        in      al, 0x61
+        test    al, 0x20
+        jnz     fail2
+        mov     al, 0x01                # gate on
+        out     0x61, al
+        mov     cx, 2000
+1:      in      al, 0x61
+        test    al, 0x20
+        loopz   1b
+        jz      fail2
+        mov     al, 0x00
+        out     0x61, al
+
+        #
+        # 8: NMI from an adapter card. The bench pulls IO CH CK low when it sees a
+        # write to port 2F0h
+        #
+        STEP    0x08
+        mov     al, 0x0F                # bit 7 low lets NMI through
+        out     0x70, al
+        mov     dx, 0x2F0
+        out     dx, al
+        mov     cx, 100
+1:      cmp     word ptr [NMIS], 1
+        loopne  1b
+        jne     fail2
+        mov     al, 0x8F
+        out     0x70, al
+
+        #
+        # 9: DMA. The bench is an adapter card. A write to port 2F1h starts channel 2
+        # to memory, 2F2h channel 2 from memory, 2F3h channel 5 to memory. It sends
+        # 40h, 41h... and wants the same back.
+        #
+        STEP    0x09
+        mov     al, 0xC0                # channel 4: cascade
+        out     0xD6, al
+        xor     al, al
+        out     0xD4, al
+
+        mov     cx, 7
+        mov     al, 0x46                # channel 2, single, to memory
+        call    dma_2
+        mov     dx, 0x2F1
+        out     dx, al
+        call    dma_wait
+        mov     si, BUFFER
+        mov     ah, 0x40
+        mov     cx, 7
+1:      lodsb
+        cmp     al, ah
+        jne     fail3
+        inc     ah
+        loop    1b
+
+        mov     al, 0x4A                # and back
+        call    dma_2
+        mov     dx, 0x2F2
+        out     dx, al
+        call    dma_wait
+        mov     dx, 0x2F4               # the card counts wrong bytes
+        in      al, dx
+        cmp     al, 0
+        jne     fail3
+
+        # Channel 5: words to 021000, so page 02 and word address 0800h
+        mov     al, 0x45
+        out     0xD6, al
+        out     0xD8, al
+        xor     al, al
+        out     0xC4, al
+        mov     al, 0x08
+        out     0xC4, al
+        mov     al, 0x02
+        out     0x8B, al
+        mov     al, 3
+        out     0xC6, al
+        xor     al, al
+        out     0xC6, al
+        mov     al, 0x01
+        out     0xD4, al
+        mov     dx, 0x2F3
+        out     dx, al
+        mov     cx, 2000
+1:      in      al, 0xD0
+        test    al, 0x02
+        loopz   1b
+        jz      fail3
+        mov     ax, 0x2000
+        mov     es, ax
+        cmp     word ptr es:[0x1000], 0x4140
+        jne     fail3
+        cmp     word ptr es:[0x1006], 0x4746
+        jne     fail3
+        jmp     step10
+fail3:  jmp     fail
+
+        #
+        # 10: protected mode, and out of it with a shutdown. The interrupt table is
+        # empty, so the breakpoint cannot be delivered, nor can the faults after it
+        #
+step10: STEP    0x10
+        mov     word ptr [RESUME], 0x1234
+        lgdt    cs:[gdt_pointer]
+        lidt    cs:[no_idt]
+        mov     ax, 1
+        lmsw    ax
+        .byte   0xEA
+        .word   offset protected, 0x08
+protected:
+        mov     ax, 0x10
+        mov     es, ax                  # base 020000
+        cmp     word ptr es:[0x1000], 0x4140
+        jne     1f
+        int3
+1:      jmp     1b                      # the bench stops waiting
+
+after_shutdown:
+        smsw    ax
+        test    al, 1
+        jnz     fail3
+
+        #
+        # 11: port 92h resets the CPU too
+        #
+        STEP    0x11
+        mov     word ptr [RESUME], 0x5678
+        in      al, 0x92
+        and     al, 0xFE
+        out     0x92, al
+        or      al, 0x01
+        out     0x92, al
+1:      jmp     1b
+
+after_port_92:
+        in      al, 0x92                # only the CPU was reset
+        and     al, 0x0B
+        cmp     al, 0x0B
+        jne     fail3
+
+        STEP    0xAA
+        hlt
+        jmp     fail3
+
+
+        # AH = value, AL = address. NMI stays masked
+cmos_write:
+        or      al, 0x80
+        out     0x70, al
+        WAIT_CARD
+        mov     al, ah
+        out     0x71, al
+        ret
+
+cmos_read:
+        or      al, 0x80
+        out     0x70, al
+        WAIT_CARD
+        in      al, 0x71
+        ret
+
+        # AL = mode of channel 2, CX = bytes
+dma_2:  out     0x0B, al
+        out     0x0C, al
+        mov     al, BUFFER & 0xFF
+        out     0x04, al
+        mov     al, BUFFER >> 8
+        out     0x04, al
+        xor     al, al
+        out     0x81, al
+        mov     al, 7 - 1
+        out     0x05, al
+        xor     al, al
+        out     0x05, al
+        mov     al, 0x02
+        out     0x0A, al
+        ret
+
+dma_wait:
+        mov     cx, 2000
+1:      in      al, 0x08
+        test    al, 0x04
+        loopz   1b
+        jz      1f
+        ret
+1:      jmp     fail
+
+timer_int:
+        push    ax
+        inc     word ptr cs:[0]         # no effect, this is ROM
+        push    ds
+        xor     ax, ax
+        mov     ds, ax
+        inc     word ptr [TICKS]
+        mov     al, 0x20
+        out     0x20, al
+        pop     ds
+        pop     ax
+        iret
+
+clock_int:
+        push    ax
+        inc     word ptr ss:[CLOCKS]
+        mov     al, 0x0C
+        call    cmos_read
+        mov     al, 0x20
+        out     0xA0, al
+        out     0x20, al
+        pop     ax
+        iret
+
+nmi_int:
+        push    ax
+        inc     word ptr ss:[NMIS]
+        mov     al, 0x08                # clears the channel check
+        out     0x61, al
+        pop     ax
+        iret
+
+        .balign 8
+gdt:    .word   0, 0, 0, 0
+        .word   0xFFFF, 0x0000, 0x9B0F, 0       # 08: code, 0F0000
+        .word   0xFFFF, 0x0000, 0x9302, 0       # 10: data, 020000
+gdt_pointer:
+        .word   23, offset gdt, 0xFF0F
+no_idt: .word   0, 0, 0xFF00
+
+        .org    0xFFF0
+        .byte   0xEA                    # jmp F000:start
+        .word   offset start, ROM_SEG
+        .org    0x10000
