@@ -391,7 +391,11 @@ module KF8259_Control_Logic (
     //
     // End of interrupt
     always_comb begin
-        if ((auto_eoi_config == 1'b1) && (end_of_acknowledge_sequence == 1'b1))
+        // Change from the original: ICW1 ends all interrupts in service. They stayed, and after
+        // Ctrl+Alt+Del, which leaves the keyboard interrupt open, IRQ1 and below were dead.
+        if (write_initial_command_word_1 == 1'b1)
+            end_of_interrupt = 8'b11111111;
+        else if ((auto_eoi_config == 1'b1) && (end_of_acknowledge_sequence == 1'b1))
             end_of_interrupt = acknowledge_interrupt;
         else if (write_operation_control_word_2 == 1'b1) begin
             casez (internal_data_bus[6:5])

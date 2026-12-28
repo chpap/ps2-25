@@ -271,24 +271,7 @@ step4:  STEP    0x04
         mov     word ptr [0x02*4], offset nmi_int
         mov     word ptr [0x02*4+2], ROM_SEG
 
-        mov     al, 0x11
-        out     0x20, al
-        out     0xA0, al
-        mov     al, 0x08
-        out     0x21, al
-        mov     al, 0x70
-        out     0xA1, al
-        mov     al, 0x04
-        out     0x21, al
-        mov     al, 0x02
-        out     0xA1, al
-        mov     al, 0x01
-        out     0x21, al
-        out     0xA1, al
-        mov     al, 0xFA                # timer and cascade
-        out     0x21, al
-        mov     al, 0xFE                # clock/calendar
-        out     0xA1, al
+        call    pic_init
         in      al, 0x21
         cmp     al, 0xFA
         jne     fail2
@@ -357,7 +340,39 @@ step4:  STEP    0x04
 2:      hlt
         cmp     word ptr [CLOCKS], 3
         jb      2b
+
+        # Ctrl+Alt+Del leaves the BIOS in the middle of the keyboard interrupt, with no end
+        # of interrupt. The first command word has to clear that, or the keyboard is dead
         cli
+        mov     word ptr [0x70*4], offset endless_int
+        mov     al, 0x0C
+        call    cmos_read
+        mov     ax, [CLOCKS]
+        sti
+3:      hlt
+        cmp     word ptr [CLOCKS], ax
+        je      3b
+        cli
+        mov     al, 0x0B                # what is in service
+        out     0x20, al
+        out     0xA0, al
+        in      al, 0x20
+        cmp     al, 0x04
+        jne     fail2
+        in      al, 0xA0
+        cmp     al, 0x01
+        jne     fail2
+        call    pic_init
+        mov     al, 0x0B
+        out     0x20, al
+        out     0xA0, al
+        in      al, 0x20
+        cmp     al, 0x00
+        jne     fail2
+        in      al, 0xA0
+        cmp     al, 0x00
+        jne     fail2
+
         mov     ax, 0x020B
         call    cmos_write
         jmp     step7
@@ -899,6 +914,27 @@ vga_int:
         pop     ax
         iret
 
+pic_init:
+        mov     al, 0x11
+        out     0x20, al
+        out     0xA0, al
+        mov     al, 0x08
+        out     0x21, al
+        mov     al, 0x70
+        out     0xA1, al
+        mov     al, 0x04
+        out     0x21, al
+        mov     al, 0x02
+        out     0xA1, al
+        mov     al, 0x01
+        out     0x21, al
+        out     0xA1, al
+        mov     al, 0xFA                # timer and cascade
+        out     0x21, al
+        mov     al, 0xFE                # clock/calendar
+        out     0xA1, al
+        ret
+
 mouse_int:
         push    ax
         mov     al, 0x20
@@ -984,6 +1020,10 @@ clock_int:
         out     0xA0, al
         out     0x20, al
         pop     ax
+        iret
+
+endless_int:                            # no end of interrupt
+        inc     word ptr ss:[CLOCKS]
         iret
 
 nmi_int:
