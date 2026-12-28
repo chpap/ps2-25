@@ -313,6 +313,24 @@ step4:  STEP    0x04
         cmp     al, 0xAA
         jne     fail2
 
+        mov     al, 3                   # past the end it goes on from FFFF, as POST 4C
+        out     0x40, al                # needs, with the output high
+        xor     al, al
+        out     0x40, al
+        mov     cx, 20
+1:      loop    1b
+        mov     al, 0x00
+        out     0x43, al
+        in      al, 0x40
+        in      al, 0x40
+        cmp     al, 0xFF
+        jne     fail2
+        mov     al, 0x0A                # the interrupt request is there
+        out     0x20, al
+        in      al, 0x20
+        test    al, 0x01
+        jz      fail2
+
         mov     al, 0x34                # timer 0, mode 2, every 200 periods
         out     0x43, al
         mov     al, 200

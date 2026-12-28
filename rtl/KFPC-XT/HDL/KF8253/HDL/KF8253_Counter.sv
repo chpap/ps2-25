@@ -370,6 +370,11 @@ module KF8253_Counter (
 
         casez (select_mode)
             `KF8253_CONTROL_MODE_0: begin
+                // Change from the original: past the end it goes on from the top, as on
+                // the 8253. The BIOS measures with it there. It stopped at 0.
+                if (count == 17'b0_0000_0000_0000_0000)
+                    count_next = select_bcd ? 17'h0_9999 : 17'h0_FFFF;
+
                 if (counter_gate == 1'b0)
                     count_next = count;
 
@@ -494,7 +499,7 @@ module KF8253_Counter (
                 `KF8253_CONTROL_MODE_0: begin
                     if (count_period)
                         counter_out <= 1'b1;
-                    else
+                    else if (load_edge)             // high until the next count
                         counter_out <= 1'b0;
                 end
                 `KF8253_CONTROL_MODE_1: begin
