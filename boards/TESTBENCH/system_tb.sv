@@ -131,14 +131,14 @@ module system_tb;
     always @(negedge clock) begin
         if ($countones(cpu_commands) > 1) check($countones(cpu_commands), 1, "CPU commands at once");
         if (dut.aen && command) check(1, 0, "CPU command during DMA");
-        if ($countones({dut.mem_sd_oe, dut.periph_sd_oe, dut.io_sd_oe, card_oe}) > 1 && ~dut.aen)
+        if ($countones({dut.sb1_sd_oe, dut.sb4_sd_oe, dut.sb5_sd_oe, card_oe}) > 1 && ~dut.aen)
             check(1, 0, "two drivers on the data bus");
         if (command && prev_command) check(dut.sa, prev_sa, "address during a command");
         prev_command = command;
         prev_sa      = dut.sa;
         if (dut.ale) bus_cycles++;
-        if (dut.u_sb_cpu.cpu_reset & ~prev_cpu_reset) cpu_resets++;
-        prev_cpu_reset = dut.u_sb_cpu.cpu_reset;
+        if (dut.u_sb2.cpu_reset & ~prev_cpu_reset) cpu_resets++;
+        prev_cpu_reset = dut.u_sb2.cpu_reset;
     end
 
 
@@ -148,18 +148,28 @@ module system_tb;
     integer     first_a = -1;
     integer     command_clocks = 0;
     logic       timing_io = 1'b0;
-    integer     mem_min = 99, io_min = 99;
+    logic       timing_inta = 1'b0;
+    logic       timing_rom = 1'b0;
+    logic       timing_empty = 1'b0;
+    integer     ram_min = 99, rom_min = 99, empty_min = 99, io_min = 99;
 
     always @(negedge clock) begin
         if (first_a < 0 && ~dut.cpu_memr_n) first_a = dut.sa;
         if (command) begin
             command_clocks++;
-            timing_io = ~dut.cpu_ior_n | ~dut.cpu_iow_n;
+            timing_io    = ~dut.cpu_ior_n | ~dut.cpu_iow_n;
+            timing_inta  = ~dut.inta_n;
+            timing_rom   = ~dut.rom_cs_n;
+            timing_empty = ~dut.f16;
         end
         else begin
             if (command_clocks > 0) begin
                 if (timing_io) begin if (command_clocks < io_min) io_min = command_clocks; end
-                else if (command_clocks < mem_min) mem_min = command_clocks;
+                else if (~timing_inta) begin
+                    if (timing_rom)        begin if (command_clocks < rom_min)   rom_min   = command_clocks; end
+                    else if (timing_empty) begin if (command_clocks < empty_min) empty_min = command_clocks; end
+                    else if (command_clocks < ram_min) ram_min = command_clocks;
+                end
             end
             command_clocks = 0;
         end
@@ -173,7 +183,7 @@ module system_tb;
         #400;
         check(led[0], 0, "POWER GOOD before the clock is locked");
         wait (dut.locked);
-        wait (dut.u_sb_cpu.reset === 1'b0);
+        wait (dut.u_sb2.reset === 1'b0);
         check(led[0], 1, "POWER GOOD");
 
         while (code != 8'hAA && code != 8'hFF) begin
@@ -192,7 +202,9 @@ module system_tb;
         repeat (1000) @(negedge clock);
         check(led[1], 1, "halted LED at the end");
         check(first_a, 24'hFFFFF0, "first fetch");
-        check(mem_min, 4, "clocks of a memory command, one wait state");
+        check(ram_min, 4, "clocks of a RAM command, one wait state");
+        check(rom_min, 6, "clocks of a ROM command, two wait states");
+        check(empty_min, 9, "clocks of the first byte of a word from empty memory, four wait states");
         check(io_min, 9, "clocks of the first byte of a word I/O cycle, four wait states");
         check(tc_count, 3, "terminal counts");
         check(cpu_resets, 2, "CPU resets by shutdown and port 92h");

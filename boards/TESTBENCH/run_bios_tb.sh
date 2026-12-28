@@ -2,14 +2,14 @@
 #
 # Run the BIOS from roms/ and report what it does.
 #
-#   bash run_bios_tb.sh                     300 ms of 33F5381
+#   bash run_bios_tb.sh                     320 ms of 33F5381
 #   bash run_bios_tb.sh 500 27f4092         500 ms of the other version
 #
 # Needs Verilator 5, scripts/download_roms.sh and scripts/rom_to_mem.sh.
 #
 set -euo pipefail
 
-MS=${1:-300}
+MS=${1:-320}
 ROM=${2:-33f5381}
 BUILD_DIR=${TB_BUILD:-$HOME/.cache/ps2-25-tb}/bios
 

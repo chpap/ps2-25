@@ -1,23 +1,26 @@
 //
-// sb_cpu
-// PS/2 MODEL 25 286 SYSTEM BOARD: CPU, CLOCK AND BUS CONTROL
+// sb2
+// PS/2 MODEL 25 286 SYSTEM BOARD, SHEET 2 OF 6: PROCESSOR AND BUS CONTROL
 //
-//   ZM36  80286-10       SPK286 with 80286 pins             spk286_native
+// Source: PS/2 30-286 schematic, PN 34F0046, Maintenance Information Technologies,
+// November 1991, sheet 2, and the VL82C101B data sheet. The Model 25 286 has nearly
+// the same board.
+//
+//   ZM36  80286          SPK286 with 80286 pins             spk286_native
+//   ZM1   80287          empty socket                       not here
 //   ZM6   VL82C101B      system controller: ready, reset    i82284
 //                        and bus commands                   i82288
 //                        wait states and 8-bit cycles       in this file
-//   ZM4   VL82C103A      address latch                      ls373
-//   ZM5   VL82C104       data transceivers                  in this file
+//   ZM4   VL82C103A      address buffer                     ls373
+//   ZM5   VL82C104       data buffer                        in this file
 //
-// Part names and designators are from the planar page at ardent-tool.com. The
-// VLSI chips are built from the discrete PC/AT parts that they replace. This is
-// not taken from the schematic, so the partition and the wiring are this file's
-// own. The behaviour is the PC/AT's.
+// The VLSI chips are built from the discrete PC/AT parts that they replace.
 //
 // What it does
 //   - Runs the 80286 and turns its status into ALE and the command lines.
-//   - Adds the wait states: MEM_WAIT for memory, IO16_WAIT and IO8_WAIT for I/O.
-//     IO CH RDY can stretch any cycle.
+//   - Adds the wait states of the VL82C101B, as this board straps it: 1 for RAM
+//     (RAM_WTST high) and for 16-bit devices, 2 for the ROM (ROM_WTST low) and 4 for
+//     8-bit devices and interrupt acknowledges. IO CH RDY can stretch any cycle.
 //   - Splits a word access to an 8-bit device into two byte cycles, with SA0 low
 //     and then high, and puts odd bytes on the lane that the device uses.
 //   - Resets the CPU alone for port 92h and after a shutdown cycle, which is how
@@ -34,12 +37,11 @@
 
 `default_nettype none
 
-module sb_cpu #(
-    // Wait states in processor clocks. One for memory is IBM's figure. The I/O
-    // ones are the PC/AT's.
-    parameter   MEM_WAIT    = 1,
-    parameter   IO16_WAIT   = 1,
-    parameter   IO8_WAIT    = 4
+module sb2 #(
+    // Wait states in processor clocks, from table 1 of the VL82C101B data sheet
+    parameter   RAM_WAIT    = 1,                // and other 16-bit devices
+    parameter   ROM_WAIT    = 2,
+    parameter   BYTE_WAIT   = 4                 // 8-bit devices, memory or I/O
 ) (
     input   wire            clock,
 
@@ -57,6 +59,7 @@ module sb_cpu #(
     // Cycle control
     input   wire            a20_gate,           // 0 forces A20 low
     input   wire            cs16_n,             // the addressed device has 16 bits
+    input   wire            rom_cs_n,
     input   wire            io_ch_rdy,          // 0 = extend the cycle
 
     // System bus. The _oe is off while a DMA controller has it.
@@ -214,11 +217,10 @@ module sb_cpu #(
     wire            io      = ~iorc_n | ~iowc_n;
     wire            split   = (memory | io) & cs16_n & ~la_bhe_n & ~la[0];
 
-    // No wait states in a halt or shutdown cycle, which has no command. An
-    // interrupt acknowledge is an 8-bit I/O cycle.
-    wire    [2:0]   waits   = memory                    ? 3'(MEM_WAIT)  :
-                              (io & ~cs16_n)            ? 3'(IO16_WAIT) :
-                              (io | ~inta_n)            ? 3'(IO8_WAIT)  : 3'd0;
+    // No wait states in a halt or shutdown cycle, which has no command
+    wire    [2:0]   waits   = ~(memory | io | ~inta_n)  ? 3'd0            :
+                              ~inta_n | cs16_n          ? 3'(BYTE_WAIT)   :
+                              memory & ~rom_cs_n        ? 3'(ROM_WAIT)    : 3'(RAM_WAIT);
     wire            done    = in_tc & (gap == 2'd0) & (count >= {waits, 1'b0}) & io_ch_rdy;
 
     // READY ends a Tc at the end of its phase 2

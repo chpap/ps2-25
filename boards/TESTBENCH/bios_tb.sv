@@ -4,7 +4,7 @@
 //
 // 33F5381 now gets through its first nine POST steps: ROM checksums, setup
 // registers, clock/calendar, timer, DMA and page registers, and the refresh bit. In
-// step 0Ah it waits for the 8042, which is not here yet. The checksums take 200 ms.
+// step 0Ah it waits for the 8042, which is not here yet. The checksums take 240 ms.
 //
 //   ./run_bios_tb.sh [milliseconds]
 //
@@ -56,12 +56,12 @@ module bios_tb;
         last_access = {3'b000, is_read, port, data};
     endtask
 
-    wire    io_end = (dut.u_sb_cpu.cycle_end & dut.u_sb_cpu.in_tc) | (dut.u_sb_cpu.gap == 2'd3);
+    wire    io_end = (dut.u_sb2.cycle_end & dut.u_sb2.in_tc) | (dut.u_sb2.gap == 2'd3);
 
     always @(negedge clock) begin
-        if (dut.ale & dut.u_sb_cpu.cod_inta_n & dut.u_sb_cpu.m_io) fetch_a = dut.u_sb_cpu.cpu_a;
-        if (io_end & ~dut.u_sb_cpu.iorc_n) access(1'b1, dut.sa[15:0], dut.read_sd[7:0]);
-        if (io_end & ~dut.u_sb_cpu.iowc_n) access(1'b0, dut.sa[15:0], dut.cpu_sd[7:0]);
+        if (dut.ale & dut.u_sb2.cod_inta_n & dut.u_sb2.m_io) fetch_a = dut.u_sb2.cpu_a;
+        if (io_end & ~dut.u_sb2.iorc_n) access(1'b1, dut.sa[15:0], dut.read_sd[7:0]);
+        if (io_end & ~dut.u_sb2.iowc_n) access(1'b0, dut.sa[15:0], dut.cpu_sd[7:0]);
     end
 
     initial begin

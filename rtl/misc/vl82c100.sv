@@ -1,30 +1,32 @@
 //
-// sb_periph
-// PS/2 MODEL 25 286 SYSTEM BOARD: INTERRUPTS, DMA AND TIMER
+// vl82c100
+// VLSI PC/AT-COMPATIBLE PERIPHERAL CONTROLLER
 //
-//   ZM2  VL82C100 peripheral controller, which holds
-//          two 8237A     DMA controllers                    KF8237
-//          two 8259A     interrupt controllers              KF8259
-//          8254          timer                              KF8253
-//          74LS612       DMA page registers                 ls612
+// Built from the parts that it replaces:
+//   two 8237A     DMA controllers           KF8237
+//   two 8259A     interrupt controllers     KF8259
+//   8254          timer                     KF8253
+//   74LS612       DMA page registers        ls612
 //
-//   000-01F  DMA 1, channels 0-3, bytes       040-043  timer
-//   020-021  interrupts 0-7                   080-08F  DMA page registers
-//   0A0-0A1  interrupts 8-15                  0C0-0DF  DMA 2, channels 5-7, words
+// Address decode, from table 1 of the data sheet. Registers repeat in each range.
+//   000-01F  DMA 1, channels 0-3, bytes       061      bit 0: gate of timer 2
+//   020-03F  interrupts 0-7                   080-09F  DMA page registers
+//   040-05F  timer                            0A0-0BF  interrupts 8-15
+//                                             0C0-0DF  DMA 2, channels 5-7, words
 //
-// The part is from the planar page at ardent-tool.com. The ports and the wiring
-// are the PC/AT's, not taken from this machine's schematic.
+// Port 61h is in the VL82C102A. This chip has a copy of its bit 0, write only.
 //
 // All of it has 8 bits, on SD7-SD0, but DMA 2 moves words between a 16-bit device
-// and memory.
+// and memory. The one wait state of every DMA transfer is in the KF8237.
 //
-// Known difference: KF8253 is an 8253. The read-back command of the 8254 does
-// nothing.
+// Differences from the real chip
+//   - KF8253 is an 8253. The read-back command of the 8254 does nothing.
+//   - No refresh cycles: timer 1 only gives refresh_req.
 //
 
 `default_nettype none
 
-module sb_periph (
+module vl82c100 (
     input   wire            clock,              // 20 MHz
     input   wire            reset,
 
@@ -44,7 +46,6 @@ module sb_periph (
 
     // Timer
     input   wire            timer_clk,          // 1.193182 MHz
-    input   wire            timer_2_gate,
     output  wire            refresh_req,        // timer 1
     output  wire            timer_2_out,
 
@@ -69,10 +70,10 @@ module sb_periph (
     wire            io      = ~aen & (sa_in[9:8] == 2'b00);
 
     wire            dma1_cs_n = ~(io & (sa_in[7:5] == 3'b000));
-    wire            pic1_cs_n = ~(io & (sa_in[7:1] == 7'b0010_000));
-    wire            pit_cs_n  = ~(io & (sa_in[7:2] == 6'b0100_00));
-    wire            page_cs_n = ~(io & (sa_in[7:4] == 4'b1000));
-    wire            pic2_cs_n = ~(io & (sa_in[7:1] == 7'b1010_000));
+    wire            pic1_cs_n = ~(io & (sa_in[7:5] == 3'b001));
+    wire            pit_cs_n  = ~(io & (sa_in[7:5] == 3'b010));
+    wire            page_cs_n = ~(io & (sa_in[7:5] == 3'b100));
+    wire            pic2_cs_n = ~(io & (sa_in[7:5] == 3'b101));
     wire            dma2_cs_n = ~(io & (sa_in[7:5] == 3'b110));
 
 
@@ -103,7 +104,7 @@ module sb_periph (
     wire            dma1_memr_n;
     wire            dma1_memw_n;
 
-    KF8237 zm2_dma1 (
+    KF8237 u_dma1 (
         .clock                  (clock),
         .cpu_ce_posedge         (dma_posedge),
         .cpu_ce_negedge         (dma_negedge),
@@ -148,7 +149,7 @@ module sb_periph (
     wire            dma2_memr_n;
     wire            dma2_memw_n;
 
-    KF8237 zm2_dma2 (
+    KF8237 u_dma2 (
         .clock                  (clock),
         .cpu_ce_posedge         (dma_posedge),
         .cpu_ce_negedge         (dma_negedge),
@@ -210,7 +211,7 @@ module sb_periph (
             default:        page_ma = 4'hF;     // Refresh
         endcase
 
-    ls612 zm2_page (
+    ls612 u_page (
         .clock          (clock),
         .cs_n           (page_cs_n),
         .strobe_n       (iow_n),
@@ -241,7 +242,7 @@ module sb_periph (
     wire            pic2_int;
     wire            timer_0_out;
 
-    KF8259 zm2_pic1 (
+    KF8259 u_pic1 (
         .clock                  (clock),
         .reset                  (reset),
         .chip_select_n          (pic1_cs_n),
@@ -262,7 +263,7 @@ module sb_periph (
         .interrupt_request      ({irq[7:3], pic2_int, irq[1], timer_0_out})
     );
 
-    KF8259 zm2_pic2 (
+    KF8259 u_pic2 (
         .clock                  (clock),
         .reset                  (reset),
         .chip_select_n          (pic2_cs_n),
@@ -288,8 +289,21 @@ module sb_periph (
     // Timer. 0 is the tick, 1 asks for refresh, 2 is the speaker.
     //
     wire    [7:0]   pit_d;
+    logic           timer_2_gate;
+    logic           prev_iow_n = 1'b1;
+    logic           prev_d0;
 
-    KF8253 zm2_pit (
+    // Port 61h takes the data as IOW# goes high
+    always_ff @(posedge clock) begin
+        prev_iow_n <= iow_n;
+        prev_d0    <= sd_in[0];
+        if (reset)
+            timer_2_gate <= 1'b0;
+        else if (iow_n & ~prev_iow_n & io & (sa_in[7:0] == 8'h61))
+            timer_2_gate <= prev_d0;
+    end
+
+    KF8253 u_pit (
         .clock                  (clock),
         .reset                  (reset),
         .chip_select_n          (pit_cs_n),

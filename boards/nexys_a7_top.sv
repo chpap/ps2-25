@@ -4,7 +4,9 @@
 //
 // IBM PS/2 Model 25 286 (8525-006/-036). This file holds what the FPGA board has
 // to provide in place of the crystals and the power supply, and joins the parts of
-// the system board (boards/sb_*.sv).
+// the system board. Those are split by sheet of the Model 30 286 schematic:
+// sb1 memory, sb2 processor, sb4 system I/O and sb5 clock/calendar. Sheet 3, the
+// drives and the keyboard, and sheet 6, the VGA, are still to come.
 //
 //   clock      20 MHz: CLK of the 80286, which runs at 10 MHz. All of the
 //              system board uses it
@@ -154,7 +156,10 @@ module nexys_a7_top #(
     wire            intr;
     wire            nmi;
     wire            hot_reset;
-    wire            port_a20;
+    wire            a20_gate;
+    wire            password_lock;
+    wire            rom_cs_n;
+    wire            f16;
     wire            ale;
     wire            halted;
     wire            inta_n;
@@ -176,12 +181,12 @@ module nexys_a7_top #(
     wire    [7:0]   dack_n;
     wire            tc;
 
-    wire    [15:0]  mem_sd;
-    wire            mem_sd_oe;
-    wire    [7:0]   periph_sd;
-    wire            periph_sd_oe;
-    wire    [7:0]   io_sd;
-    wire            io_sd_oe;
+    wire    [15:0]  sb1_sd;
+    wire            sb1_sd_oe;
+    wire    [7:0]   sb4_sd;
+    wire            sb4_sd_oe;
+    wire    [7:0]   sb5_sd;
+    wire            sb5_sd_oe;
 
     wire    [23:0]  sa      = aen ? dma_sa : cpu_sa;
     wire            sbhe_n  = aen ? dma_sbhe_n : cpu_sbhe_n;
@@ -197,9 +202,10 @@ module nexys_a7_top #(
     wire            io_ch_rdy   = 1'b1;
     wire            io_ch_ck_n  = 1'b1;
 
-    // The 8042 gates A20 too, and its pin is high from reset. It has to be, or the
-    // 80286 could not fetch from FFFFF0.
+    // The 8042 gates A20 and resets the CPU too. Its pins are high from reset. A20 has
+    // to be, or the 80286 could not fetch from FFFFF0.
     wire            kbc_a20     = 1'b1;
+    wire            kbc_reset_n = 1'b1;
 
     // DMA 1 moves bytes on SD7-SD0, but odd bytes of memory are on SD15-SD8, so
     // they cross over
@@ -207,12 +213,12 @@ module nexys_a7_top #(
     wire            dma_odd     = dma_byte & sa[0];
 
     // Data that a card gets
-    wire    [15:0]  read_sd     = mem_sd_oe    ? mem_sd :
-                                  periph_sd_oe ? {8'hFF, periph_sd} :
-                                  io_sd_oe     ? {8'hFF, io_sd} :
-                                  slot_sd_oe   ? slot_sd : 16'hFFFF;
+    wire    [15:0]  read_sd     = sb1_sd_oe  ? sb1_sd :
+                                  sb4_sd_oe  ? {8'hFF, sb4_sd} :
+                                  sb5_sd_oe  ? {8'hFF, sb5_sd} :
+                                  slot_sd_oe ? slot_sd : 16'hFFFF;
     wire    [15:0]  sd          = ~aen & (~memw_n | ~iow_n) ? cpu_sd :
-                                  dma_odd & mem_sd_oe ? {mem_sd[15:8], mem_sd[15:8]} : read_sd;
+                                  dma_odd & sb1_sd_oe ? {sb1_sd[15:8], sb1_sd[15:8]} : read_sd;
 
     // Data that memory gets
     wire    [15:0]  write_sd    = ~aen    ? cpu_sd :
@@ -220,14 +226,59 @@ module nexys_a7_top #(
 
 
     //
-    // CPU, clock and bus control
+    // Sheet 1: RAM, ROM, port 61h and NMI
     //
-    // Memory has 16 bits, and so does a memory address with nothing there. All I/O
-    // so far has 8.
+    wire            refresh_req;
+    wire            timer_2_out;
+    wire            speaker;
+    wire            rtc_as;
+    wire            rtc_ds_n;
+    wire            rtc_rw_n;
+
+    sb1 #(
+        .ROM_FILE       (ROM_FILE),
+        .RAM_KB         (RAM_KB)
+    ) u_sb1 (
+        .clock          (clock),
+        .reset          (reset),
+
+        .sa             (sa),
+        .sbhe_n         (sbhe_n),
+        .aen            (aen),
+        .sd_in          (write_sd),
+        .sd_out         (sb1_sd),
+        .sd_oe          (sb1_sd_oe),
+        .memr_n         (memr_n),
+        .memw_n         (memw_n),
+        .ior_n          (ior_n),
+        .iow_n          (iow_n),
+
+        .rom_cs_n       (rom_cs_n),
+        .f16            (f16),
+        .nmi            (nmi),
+
+        .refresh_req    (refresh_req),
+        .timer_2_out    (timer_2_out),
+        .password_lock  (password_lock),
+
+        .rtc_as         (rtc_as),
+        .rtc_ds_n       (rtc_ds_n),
+        .rtc_rw_n       (rtc_rw_n),
+
+        .io_ch_ck_n     (io_ch_ck_n),
+        .speaker        (speaker)
+    );
+
+
+    //
+    // Sheet 2: processor and bus control
+    //
+    // The RAM and ROM of the board have 16 bits. All I/O so far has 8, and so does an
+    // address with nothing there, as no card pulls MEM CS16 or I/O CS16.
     //
     wire            memory_cycle = ~cpu_memr_n | ~cpu_memw_n;
 
-    sb_cpu u_sb_cpu (
+    sb2 u_sb2 (
         .clock          (clock),
 
         .pwr_good       (pwr_good),
@@ -239,8 +290,9 @@ module nexys_a7_top #(
         .hold           (hold),
         .hlda           (hlda),
 
-        .a20_gate       (port_a20 | kbc_a20),
-        .cs16_n         (~memory_cycle),
+        .a20_gate       (a20_gate),
+        .cs16_n         (~(memory_cycle & f16)),
+        .rom_cs_n       (rom_cs_n),
         .io_ch_rdy      (io_ch_rdy),
 
         .sa             (cpu_sa),
@@ -261,40 +313,16 @@ module nexys_a7_top #(
 
 
     //
-    // Memory
+    // Sheet 4: interrupts, DMA, timer and system control
     //
-    sb_mem #(
-        .ROM_FILE       (ROM_FILE),
-        .RAM_KB         (RAM_KB)
-    ) u_sb_mem (
-        .clock          (clock),
+    wire            rtc_irq;
+    wire    [7:0]   post_code;
 
-        .sa             (sa),
-        .sbhe_n         (sbhe_n),
-        .sd_in          (write_sd),
-        .sd_out         (mem_sd),
-        .sd_oe          (mem_sd_oe),
-        .memr_n         (memr_n),
-        .memw_n         (memw_n)
-    );
-
-
-    //
-    // Interrupts, DMA and timer
-    //
-    // Free interrupts: 1 keyboard, 3 and 4 serial, 5 and 7 parallel, 6 diskette,
-    // 12 mouse, 13 80287, 14 fixed disk
-    //
-    wire            timer_2_gate;
-    wire            timer_2_out;
-    wire            refresh_req;
-    wire            irq8_n;
-
-    sb_periph u_sb_periph (
+    sb4 u_sb4 (
         .clock          (clock),
         .reset          (reset),
 
-        .irq            ({7'b0000000, ~irq8_n, 8'b00000000}),
+        .irq            ({7'b0000000, rtc_irq, 8'b00000000}),
         .inta_n         (inta_n),
         .intr           (intr),
 
@@ -307,7 +335,6 @@ module nexys_a7_top #(
         .aen            (aen),
 
         .timer_clk      (timer_clk),
-        .timer_2_gate   (timer_2_gate),
         .refresh_req    (refresh_req),
         .timer_2_out    (timer_2_out),
 
@@ -321,44 +348,38 @@ module nexys_a7_top #(
         .memr_n_out     (dma_memr_n),
         .memw_n_out     (dma_memw_n),
         .sd_in          (cpu_sd[7:0]),
-        .sd_out         (periph_sd),
-        .sd_oe          (periph_sd_oe)
+        .sd_out         (sb4_sd),
+        .sd_oe          (sb4_sd_oe),
+
+        .kbc_reset_n    (kbc_reset_n),
+        .kbc_a20        (kbc_a20),
+        .a20_gate       (a20_gate),
+        .cpu_reset_req  (hot_reset),
+        .password_lock  (password_lock),
+
+        .post_code      (post_code)
     );
 
 
     //
-    // Clock/calendar and system control ports
+    // Sheet 5: clock/calendar
     //
-    wire            speaker;
-    wire    [7:0]   post_code;
-
-    sb_io #(
+    sb5 #(
         .CLOCK_HZ       (CLOCK_HZ),
         .RTC_XTAL_HZ    (RTC_XTAL_HZ)
-    ) u_sb_io (
+    ) u_sb5 (
         .clock          (clock),
-        .reset          (reset),
+        .pwr_good       (pwr_good),
 
-        .sa             (cpu_sa[9:0]),
-        .aen            (aen),
-        .ior_n          (cpu_ior_n),
-        .iow_n          (cpu_iow_n),
+        .rtc_as         (rtc_as),
+        .rtc_ds_n       (rtc_ds_n),
+        .rtc_rw_n       (rtc_rw_n),
+
         .sd_in          (cpu_sd[7:0]),
-        .sd_out         (io_sd),
-        .sd_oe          (io_sd_oe),
+        .sd_out         (sb5_sd),
+        .sd_oe          (sb5_sd_oe),
 
-        .a20_gate       (port_a20),
-        .hot_reset      (hot_reset),
-        .nmi            (nmi),
-        .io_ch_ck_n     (io_ch_ck_n),
-
-        .refresh_req    (refresh_req),
-        .timer_2_gate   (timer_2_gate),
-        .timer_2_out    (timer_2_out),
-        .speaker        (speaker),
-
-        .irq8_n         (irq8_n),
-        .post_code      (post_code)
+        .rtc_irq        (rtc_irq)
     );
 
 
