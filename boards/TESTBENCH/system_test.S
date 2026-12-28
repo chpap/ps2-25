@@ -16,6 +16,7 @@
         .equ    KEYS, 0x0508            # RAM: bytes from the keyboard, then the mouse
         .equ    KEY_COUNT, 0x050E
         .equ    VGA_COUNT, 0x0512
+        .equ    DISKS, 0x0514           # RAM: interrupts of the diskette
         .equ    BUFFER, 0x1001          # an odd address on purpose
 
         .macro  STEP n
@@ -445,6 +446,7 @@ step7:  STEP    0x07
         inc     ah
         loop    1b
 
+        mov     cx, 7
         mov     al, 0x4A                # and back
         call    dma_2
         mov     dx, 0x2F2
@@ -699,9 +701,134 @@ fail5:  jmp     fail
         mov     al, 0xFF
         out     0xA1, al
 
+        #
+        # 15: the diskette, 1.44 MB in drive A. Read sector 5 of track 1 to an odd address,
+        # write it to sector 6 of side 1, and let the bench compare them. Then the change
+        # signal
+        #
+        STEP    0x15
+        mov     word ptr [DISKS], 0
+        mov     word ptr [0x0E*4], offset diskette_int
+        mov     word ptr [0x0E*4+2], ROM_SEG
+        mov     al, 0xBF
+        out     0x21, al
+        mov     dx, 0x03F7              # 500 kbit/s
+        xor     al, al
+        out     dx, al
+        mov     dl, 0xF2
+        mov     al, 0x18                # reset, motor on
+        out     dx, al
+        mov     al, 0x1C
+        out     dx, al
+        call    fdc_wait
+        mov     bx, offset fdc_sense
+        mov     cx, 1
+        call    fdc_command
+        call    fdc_result
+        cmp     al, 0xC0
+        jne     fail5
+        call    fdc_result
+        mov     bx, offset fdc_specify
+        mov     cx, 3
+        call    fdc_command
+        mov     bx, offset fdc_seek
+        mov     cx, 3
+        call    fdc_command
+        call    fdc_wait
+        mov     bx, offset fdc_sense
+        mov     cx, 1
+        call    fdc_command
+        call    fdc_result
+        cmp     al, 0x20
+        jne     fail6
+        call    fdc_result
+        cmp     al, 1
+        jne     fail6
+
+        mov     cx, 512
+        mov     al, 0x46
+        call    dma_2
+        mov     bx, offset fdc_read
+        call    fdc_transfer
+        mov     cx, 512
+        mov     al, 0x4A
+        call    dma_2
+        mov     bx, offset fdc_write
+        call    fdc_transfer
+
+        mov     dx, 0x03F7
+        in      al, dx
+        cmp     al, 0x88                # not changed, DMA on, 500 kbit/s
+        jne     fail6
+        mov     dl, 0xF2
+        mov     al, 0x0C
+        out     dx, al
+        mov     al, 0xFF
+        out     0x21, al
+
         STEP    0xAA
         hlt
-        jmp     fail4
+fail6:  jmp     fail
+
+        # Nine command bytes at CS:BX, the end, and a good result
+fdc_transfer:
+        mov     cx, 9
+        call    fdc_command
+        call    fdc_wait
+        call    fdc_result
+        test    al, 0xC0
+        jnz     fail6
+        mov     cx, 6
+1:      call    fdc_result
+        loop    1b
+        ret
+
+        # CX bytes at CS:BX to the controller
+fdc_command:
+        mov     dx, 0x03F4
+1:      in      al, dx
+        and     al, 0xC0
+        cmp     al, 0x80
+        jne     1b
+        mov     al, cs:[bx]
+        inc     bx
+        inc     dx
+        out     dx, al
+        loop    fdc_command
+        ret
+
+fdc_result:
+        mov     dx, 0x03F4
+1:      in      al, dx
+        and     al, 0xC0
+        cmp     al, 0xC0
+        jne     1b
+        inc     dx
+        in      al, dx
+        ret
+
+        # Until the interrupt
+fdc_wait:
+        sti
+1:      cmp     word ptr [DISKS], 0
+        je      1b
+        cli
+        mov     word ptr [DISKS], 0
+        ret
+
+fdc_sense:      .byte   0x08
+fdc_specify:    .byte   0x03, 0xAF, 0x02
+fdc_seek:       .byte   0x0F, 0, 1
+fdc_read:       .byte   0xE6, 0, 1, 0, 5, 2, 18, 0x1B, 0xFF
+fdc_write:      .byte   0xC5, 4, 1, 1, 6, 2, 18, 0x1B, 0xFF
+
+diskette_int:
+        push    ax
+        inc     word ptr ss:[DISKS]
+        mov     al, 0x20
+        out     0x20, al
+        pop     ax
+        iret
 
 
         # AL to the setup register DX
@@ -817,9 +944,10 @@ dma_2:  out     0x0B, al
         out     0x04, al
         xor     al, al
         out     0x81, al
-        mov     al, 7 - 1
+        dec     cx
+        mov     al, cl
         out     0x05, al
-        xor     al, al
+        mov     al, ch
         out     0x05, al
         mov     al, 0x02
         out     0x0A, al

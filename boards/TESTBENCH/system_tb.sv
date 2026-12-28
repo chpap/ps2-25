@@ -3,7 +3,8 @@
 // ROM socket.
 //
 // This bench is the FPGA board and an adapter card: it answers DMA, pulls IO CH CK
-// and holds the 8042's A20 pin low, so that port 92h can be seen to work.
+// and holds the 8042's A20 pin low, so that port 92h can be seen to work. There is an SD card
+// with a diskette in its slot.
 //
 //   ./run_tests.sh system
 //
@@ -14,10 +15,11 @@ module system_tb;
 
     logic       clk100 = 1'b0;
     logic       button_n = 1'b1;
-    wire  [3:0] led;
+    wire  [6:0] led;
     wire  [7:0] an;
     wire        ca, cb, cc, cd, ce, cf, cg, dp, aud_pwm, aud_sd;
     integer     errors = 0;
+    integer     wrong_bytes = 0;
 
     //
     // Keyboard and mouse. The pull-ups are here.
@@ -35,14 +37,35 @@ module system_tb;
     ps2_device #(.MOUSE(1)) mouse (
         .clock_in(mouse_clk), .data_in(mouse_data), .clock_low(ms_clock_low), .data_low(ms_data_low));
 
+    // SD card with 1.44 MB in drive A
+    wire            sd_power_n, sd_sck, sd_cmd, sd_miso;
+    wire    [3:0]   sd_dat;
+
+    assign  sd_dat[0] = sd_miso;
+
+    localparam logic [63:0]  MAGIC  = "PCXTDISK";
+    localparam logic [127:0] DRIVES = 128'h0150_0212_0008_0000_0000_0000_0000_0000;
+
+    sd_card sd (.power_n(sd_power_n), .sck(sd_sck), .cs_n(sd_dat[3]), .mosi(sd_cmd), .miso(sd_miso));
+
+    initial begin
+        for (int i = 0; i < 6144*512; i++) sd.data[i] = 8'(i * 167 ^ (i >> 8) * 59);
+        for (int i = 0; i < 8; i++) sd.data[i] = MAGIC[8*(7-i) +: 8];
+        sd.data[8] = 8'd1;
+        for (int i = 0; i < 16; i++) sd.data[16+i] = DRIVES[8*(15-i) +: 8];
+    end
+
     nexys_a7_top #(
         .PWR_GOOD_BITS  (6),
         .ROM_FILE       ("system_test.bin.mem"),
-        .RTC_XTAL_HZ    (3_276_800)
+        .RTC_XTAL_HZ    (3_276_800),
+        .SD_CLOCKS_PER_MS (200)
     ) dut (
         .CLK100MHZ  (clk100),
         .CPU_RESETN (button_n),
+        .SW         (1'b0),
         .LED        (led),
+        .SD_RESET(sd_power_n), .SD_SCK(sd_sck), .SD_CMD(sd_cmd), .SD_DAT(sd_dat),
         .CA(ca), .CB(cb), .CC(cc), .CD(cd), .CE(ce), .CF(cf), .CG(cg), .DP(dp),
         .AN         (an),
         .PS2_CLK    (ps2_clk),
@@ -234,10 +257,17 @@ module system_tb;
         check(rom_min, 6, "clocks of a ROM command, two wait states");
         check(empty_min, 9, "clocks of the first byte of a word from empty memory, four wait states");
         check(io_min, 9, "clocks of the first byte of a word I/O cycle, four wait states");
-        check(tc_count, 3, "terminal counts");
+        check(tc_count, 5, "terminal counts");
         check(cpu_resets, 3, "CPU resets by shutdown, port 92h and the 8042");
         check(keyboard.last_received, 8'hFF, "byte that the keyboard got");
         check(mouse.last_received, 8'hF4, "byte that the mouse got");
+        // Track 1: sector 5 of side 0, which was copied to sector 6 of side 1
+        for (int i = 0; i < 512; i++)
+            if (sd.data[(2048 + 36 + 18 + 5)*512 + i] !== sd.data[(2048 + 36 + 4)*512 + i]) wrong_bytes++;
+        check(wrong_bytes, 0, "bytes that differ on the diskette");
+        check(sd.writes, 1, "sectors written to the diskette");
+        check(sd.errors, 0, "errors of the SD card");
+        check(led[4], 1, "light for the SD card");
         check(aud_sd, 1, "speaker amplifier on");
 
         // The display shows A twice
@@ -264,7 +294,7 @@ module system_tb;
     end
 
     initial begin
-        #60_000_000;
+        #120_000_000;
         $display("FAIL: TIMEOUT in step %02h at %06h", step, dut.sa);
         $display("RESULT: FAIL");
         $finish;

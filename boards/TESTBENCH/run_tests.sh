@@ -52,7 +52,7 @@ if [[ system == *"$FILTER"* ]]; then
             && bash scripts/rom_to_mem.sh "$dir/system_test.bin" \
             && verilator --binary --timing -j 2 -O0 -Wno-fatal -Wno-lint -Wno-style $INCLUDES \
                  --top-module system_tb --Mdir "$dir/obj" -o system_tb \
-                 boards/TESTBENCH/system_tb.sv boards/TESTBENCH/ps2_device.sv boards/TESTBENCH/xilinx_stubs.sv $SOURCES; } > "$log" 2>&1; then
+                 boards/TESTBENCH/system_tb.sv boards/TESTBENCH/sd_card.sv boards/TESTBENCH/ps2_device.sv boards/TESTBENCH/xilinx_stubs.sv $SOURCES; } > "$log" 2>&1; then
         (cd "$dir" && timeout 600 obj/system_tb) > "$log" 2>&1
     fi
     report system "$log"
@@ -75,6 +75,16 @@ if [[ vga == *"$FILTER"* ]]; then
           rtl/misc/imsg171.sv rtl/misc/vram64kx8.sv rtl/misc/ls245.sv \
           && (cd "$dir" && timeout 300 obj/vga_tb +ppm); } > "$log" 2>&1
     report vga "$log"
+fi
+
+if [[ diskette == *"$FILTER"* ]]; then
+    dir=$BUILD_DIR/diskette; log=$dir/run.log
+    mkdir -p "$dir"
+    { verilator --binary --timing -j 2 -O3 -Wno-fatal -Wno-lint -Wno-style --top-module diskette_tb \
+          --Mdir "$dir/obj" -o diskette_tb boards/TESTBENCH/diskette_tb.sv boards/TESTBENCH/sd_card.sv \
+          boards/sb3.sv boards/sd_diskette.sv rtl/misc/ibm_72x8206.sv rtl/misc/upd765.sv \
+          rtl/misc/i8042.sv rtl/misc/ls74.sv && timeout 300 "$dir/obj/diskette_tb"; } > "$log" 2>&1
+    report diskette "$log"
 fi
 
 echo

@@ -1,6 +1,7 @@
 //
 // Runs the real BIOS in nexys_a7_top and reports what it does: POST codes, the I/O
-// ports it uses, and where it stops. It is a report, not a test.
+// ports it uses, and where it stops. It is a report, not a test. The diskette in drive A
+// is boot_test.S, or the SD card image of run_bios_tb.sh.
 //
 // 33F5381, in simulated time and with 512 KB:
 //     0.3 s   0F   the 8042 has passed its self test
@@ -17,7 +18,7 @@
 module bios_tb;
 
     logic       clk100 = 1'b0;
-    wire  [3:0] led;
+    wire  [6:0] led;
     integer     limit_ms = 100;
     wire  [3:0] vga_r, vga_g, vga_b;
     wire        vga_hs, vga_vs;
@@ -38,6 +39,20 @@ module bios_tb;
     ps2_device #(.MOUSE(1)) mouse (
         .clock_in(mouse_clk), .data_in(mouse_data), .clock_low(ms_clock_low), .data_low(ms_data_low));
 
+    //
+    // SD card
+    //
+    wire            sd_power_n, sd_sck, sd_cmd, sd_miso;
+    wire    [3:0]   sd_dat;
+    string          sd_name;
+
+    assign  sd_dat[0] = sd_miso;
+
+    sd_card sd (.power_n(sd_power_n), .sck(sd_sck), .cs_n(sd_dat[3]), .mosi(sd_cmd), .miso(sd_miso));
+
+    initial
+        if ($value$plusargs("sd=%s", sd_name)) sd.load(sd_name);
+
     nexys_a7_top #(
         .PWR_GOOD_BITS  (6),
         .ROM_FILE       ("bios.mem"),
@@ -45,7 +60,9 @@ module bios_tb;
     ) dut (
         .CLK100MHZ  (clk100),
         .CPU_RESETN (1'b1),
+        .SW         (1'b0),
         .LED        (led),
+        .SD_RESET(sd_power_n), .SD_SCK(sd_sck), .SD_CMD(sd_cmd), .SD_DAT(sd_dat),
         .ddr2_dq(), .ddr2_dqs_p(), .ddr2_dqs_n(), .ddr2_addr(), .ddr2_ba(), .ddr2_ras_n(), .ddr2_cas_n(),
         .ddr2_we_n(), .ddr2_ck_p(), .ddr2_ck_n(), .ddr2_cke(), .ddr2_cs_n(), .ddr2_dm(), .ddr2_odt(),
         .PS2_CLK    (ps2_clk),
@@ -146,6 +163,7 @@ module bios_tb;
         end
         save_screen;
         print_text;
+        $display("SD card: %0d reads, %0d writes, %0d errors", sd.reads, sd.writes, sd.errors);
         $display("%9.1f us  stopped here, last fetch %06X, POST code %02X, halted %b",
                  $realtime / 1000.0, fetch_a, dut.post_code, led[1]);
         for (int i = 0; i < 1024; i++)

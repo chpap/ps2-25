@@ -5,7 +5,7 @@
 // IBM PS/2 Model 25 286 (8525-006/-036). This file holds what the FPGA board has
 // to provide in place of the crystals and the power supply, and joins the parts of
 // the system board. Those are split by sheet of the Model 30 286 schematic:
-// sb1 memory, sb2 processor, sb3 keyboard and mouse, sb4 system I/O, sb5
+// sb1 memory, sb2 processor, sb3 keyboard, mouse and diskette, sb4 system I/O, sb5
 // clock/calendar and sb6 VGA.
 //
 //   clock      20 MHz: CLK of the 80286, which runs at 10 MHz. All of the
@@ -20,7 +20,11 @@
 // The keyboard is a USB one in the USB HOST connector. The board turns it into a PS/2
 // keyboard. The mouse is a PS/2 one, on a Pmod PS2 in the top row of JA.
 //
-// Not here yet: the diskette and fixed disk controllers, the serial and parallel
+// The diskettes are images on the SD card, which scripts/make_sd_image.sh makes. The
+// machine boots from drive A. SW[0] up means that there is a drive B: set it before power
+// on or CPU RESET.
+//
+// Not here yet: the fixed disk controller, the serial and parallel
 // ports, the 80287 and the expansion slots. Their interrupts and DMA requests are tied
 // off, reads from them return FF, and writes to them do nothing.
 //
@@ -52,6 +56,9 @@ module nexys_a7_top #(
     // Crystal of the clock/calendar. The benches raise it.
     parameter   RTC_XTAL_HZ     = 32_768,
 
+    // Clocks in a millisecond of the SD card's waits. The benches shorten it.
+    parameter   SD_CLOCKS_PER_MS = 20_000,
+
     // Video memory: 16 for 256 KB, 15 for 128 KB. The A7-50T has block RAM for 128 KB
     // only, which is enough for all modes but those of 640 x 480.
     parameter   VGA_MAP_BITS    = 16
@@ -59,7 +66,9 @@ module nexys_a7_top #(
     input   wire            CLK100MHZ,
     input   wire            CPU_RESETN,     // red button, low when pressed
 
-    output  wire    [3:0]   LED,
+    input   wire            SW,             // SW[0] of the board: drive B is there
+
+    output  wire    [6:0]   LED,
 
     // Seven segment display: the POST code
     output  wire            CA, CB, CC, CD, CE, CF, CG, DP,
@@ -79,6 +88,12 @@ module nexys_a7_top #(
     output  logic   [3:0]   VGA_B,
     output  logic           VGA_HS,
     output  logic           VGA_VS,
+
+    // SD card, in SPI mode: the diskettes
+    output  wire            SD_RESET,       // 1 = the card has no power
+    output  wire            SD_SCK,
+    output  wire            SD_CMD,         // to the card
+    inout   wire    [3:0]   SD_DAT,         // [0] from the card, [3] card select
 
     // DDR2 memory
     inout   wire    [15:0]  ddr2_dq,
@@ -323,8 +338,14 @@ module nexys_a7_top #(
                                   dma_odd & sb1_sd_oe ? {sb1_sd[15:8], sb1_sd[15:8]} : read_sd;
 
     // Data that memory gets
+    wire    [15:0]  dma_sd      = sb3_sd_oe ? {8'hFF, sb3_sd} : slot_sd;
     wire    [15:0]  write_sd    = ~aen    ? cpu_sd :
-                                  dma_odd ? {slot_sd[7:0], slot_sd[7:0]} : slot_sd;
+                                  dma_odd ? {dma_sd[7:0], dma_sd[7:0]} : dma_sd;
+
+    // Data that the diskette controller gets: from the CPU, or from memory by DMA
+    wire    [7:0]   sb3_sd_in   = ~aen      ? cpu_sd[7:0] :
+                                  sb6_sd_oe ? sb6_sd :
+                                  dma_odd   ? sb1_sd[15:8] : sb1_sd[7:0];
 
 
     //
@@ -509,7 +530,7 @@ module nexys_a7_top #(
 
 
     //
-    // Sheet 3: keyboard and mouse
+    // Sheet 3: keyboard, mouse and diskette
     //
     wire            kb_clock_low;
     wire            kb_data_low;
@@ -519,6 +540,29 @@ module nexys_a7_top #(
     wire            kbc_a20;
     wire            keyboard_irq;
     wire            mouse_irq;
+    wire            diskette_irq;
+    wire            diskette_drq;
+
+    wire    [1:0]   fdd_select_n;
+    wire            fdd_step_n;
+    wire            fdd_direction_n;
+    wire            fdd_head_1_n;
+    wire    [1:0]   fdd_data_rate;
+    wire            fdd_track_0_n;
+    wire            fdd_write_protect_n;
+    wire            fdd_disk_change_n;
+    wire    [6:0]   fdd_track;
+    wire    [7:0]   fdd_sectors;
+    wire            fdd_start;
+    wire            fdd_write_sector;
+    wire    [7:0]   fdd_sector;
+    wire            fdd_busy;
+    wire            fdd_done;
+    wire            fdd_error;
+    wire    [8:0]   fdd_buffer_address;
+    wire    [7:0]   fdd_buffer_wdata;
+    wire            fdd_buffer_write;
+    wire    [7:0]   fdd_buffer_rdata;
 
     sb3 #(
         .CLOCK_HZ       (CLOCK_HZ)
@@ -527,10 +571,11 @@ module nexys_a7_top #(
         .reset          (reset),
 
         .kybd_cs_n      (kybd_cs_n),
-        .sa2            (cpu_sa[2]),
-        .ior_n          (cpu_ior_n),
-        .iow_n          (cpu_iow_n),
-        .sd_in          (cpu_sd[7:0]),
+        .sa             (sa[9:0]),
+        .aen            (aen),
+        .ior_n          (ior_n),
+        .iow_n          (iow_n),
+        .sd_in          (sb3_sd_in),
         .sd_out         (sb3_sd),
         .sd_oe          (sb3_sd_oe),
 
@@ -545,6 +590,31 @@ module nexys_a7_top #(
         .ms_data_in     (MOUSE_DATA),
         .ms_data_low    (ms_data_low),
 
+        .fdd_select_n   (fdd_select_n),
+        .fdd_step_n     (fdd_step_n),
+        .fdd_direction_n(fdd_direction_n),
+        .fdd_head_1_n   (fdd_head_1_n),
+        .fdd_data_rate  (fdd_data_rate),
+        .fdd_track_0_n  (fdd_track_0_n),
+        .fdd_write_protect_n    (fdd_write_protect_n),
+        .fdd_disk_change_n      (fdd_disk_change_n),
+        .fdd_track      (fdd_track),
+        .fdd_sectors    (fdd_sectors),
+        .fdd_start      (fdd_start),
+        .fdd_write_sector       (fdd_write_sector),
+        .fdd_sector     (fdd_sector),
+        .fdd_busy       (fdd_busy),
+        .fdd_done       (fdd_done),
+        .fdd_error      (fdd_error),
+        .fdd_buffer_address     (fdd_buffer_address),
+        .fdd_buffer_wdata       (fdd_buffer_wdata),
+        .fdd_buffer_write       (fdd_buffer_write),
+        .fdd_buffer_rdata       (fdd_buffer_rdata),
+
+        .dack2_n        (dack_n[2]),
+        .tc             (tc),
+        .diskette_drq   (diskette_drq),
+        .diskette_irq   (diskette_irq),
         .kbc_reset_n    (kbc_reset_n),
         .kbc_a20        (kbc_a20),
         .keyboard_irq   (keyboard_irq),
@@ -559,6 +629,64 @@ module nexys_a7_top #(
 
 
     //
+    // Diskette drives A and B: images on the SD card. They start when the clocks are locked
+    // and not at CPU RESET, which would cut a write short.
+    //
+    (* ASYNC_REG = "TRUE" *)
+    logic   [1:0]   drive_b_sync = 2'b00;
+    logic           sd_reset = 1'b1;
+    wire            sd_ready;
+
+    always_ff @(posedge clock) begin
+        drive_b_sync <= {drive_b_sync[0], SW};
+        if (locked_sync[1])
+            sd_reset <= 1'b0;
+    end
+
+    sd_diskette #(
+        .CLOCKS_PER_MS      (SD_CLOCKS_PER_MS)
+    ) u_sd_diskette (
+        .clock              (clock),
+        .reset              (sd_reset),
+
+        .drive_b_installed  (drive_b_sync[1]),
+
+        .drive_select_n     (fdd_select_n),
+        .step_n             (fdd_step_n),
+        .direction_n        (fdd_direction_n),
+        .select_head_1_n    (fdd_head_1_n),
+        .track_0_n          (fdd_track_0_n),
+        .write_protect_n    (fdd_write_protect_n),
+        .disk_change_n      (fdd_disk_change_n),
+        .data_rate          (fdd_data_rate),
+
+        .track              (fdd_track),
+        .sectors            (fdd_sectors),
+        .start              (fdd_start),
+        .write_sector       (fdd_write_sector),
+        .sector             (fdd_sector),
+        .busy               (fdd_busy),
+        .done               (fdd_done),
+        .error              (fdd_error),
+        .buffer_address     (fdd_buffer_address),
+        .buffer_wdata       (fdd_buffer_wdata),
+        .buffer_write       (fdd_buffer_write),
+        .buffer_rdata       (fdd_buffer_rdata),
+
+        .ready              (sd_ready),
+
+        .sd_power_n         (SD_RESET),
+        .sd_sck             (SD_SCK),
+        .sd_cs_n            (SD_DAT[3]),
+        .sd_mosi            (SD_CMD),
+        .sd_miso            (SD_DAT[0])
+    );
+
+    // SPI mode does not use these. The pins have pull-ups
+    assign  SD_DAT[2:0] = 3'bzzz;
+
+
+    //
     // Sheet 4: interrupts, DMA, timer and system control
     //
     wire            rtc_irq;
@@ -570,14 +698,14 @@ module nexys_a7_top #(
         .clock          (clock),
         .reset          (reset),
 
-        .irq            ({3'b000, mouse_irq, 2'b00, vga_irq, rtc_irq, 6'b000000, keyboard_irq, 1'b0}),
+        .irq            ({3'b000, mouse_irq, 2'b00, vga_irq, rtc_irq, 1'b0, diskette_irq, 4'b0000, keyboard_irq, 1'b0}),
         .inta_n         (inta_n),
         .intr           (intr),
 
         .hold           (hold),
         .hlda           (hlda),
         .io_ch_rdy      (io_ch_rdy & ram_ready),
-        .drq            (slot_drq),
+        .drq            (slot_drq | {5'b00000, diskette_drq, 2'b00}),
         .dack_n         (dack_n),
         .tc             (tc),
         .aen            (aen),
@@ -733,6 +861,9 @@ module nexys_a7_top #(
     //   1   the 80286 is halted
     //   2   blinks at about 0.6 Hz, counted from clock
     //   3   blinks while the 80286 runs bus cycles, counted from ALE
+    //   4   an SD card with diskette images is in the slot
+    //   5   the light of diskette drive A
+    //   6   the light of diskette drive B
     //
     logic   [24:0]  blink_count = 25'd0;
     logic   [20:0]  ale_count = 21'd0;
@@ -743,7 +874,7 @@ module nexys_a7_top #(
             ale_count <= ale_count + 1'b1;
     end
 
-    assign  LED = {ale_count[20], blink_count[24], halted, pwr_good};
+    assign  LED = {~fdd_select_n[1:0], sd_ready, ale_count[20], blink_count[24], halted, pwr_good};
 
 endmodule
 
