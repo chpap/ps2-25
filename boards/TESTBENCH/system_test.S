@@ -13,6 +13,8 @@
         .equ    TICKS, 0x0502           # RAM: interrupts counted by the handlers
         .equ    CLOCKS, 0x0504
         .equ    NMIS, 0x0506
+        .equ    KEYS, 0x0508            # RAM: bytes from the keyboard, then the mouse
+        .equ    KEY_COUNT, 0x050E
         .equ    BUFFER, 0x1001          # an odd address on purpose
 
         .macro  STEP n
@@ -37,8 +39,11 @@ start:  cli
         cmp     word ptr [RESUME], 0x1234
         je      after_shutdown
         cmp     word ptr [RESUME], 0x5678
+        je      1f
+        cmp     word ptr [RESUME], 0x9ABC
         jne     cold
-        jmp     after_port_92
+        jmp     after_8042
+1:      jmp     after_port_92
 
 fail:   mov     al, 0xFF
         out     0x80, al
@@ -65,20 +70,91 @@ cold:
         jne     fail
         cmp     word ptr [di+3], 0x9ABC
         jne     fail
-        # The last word of 256 KB is separate from the first, and past it reads FFFF
+        # 512 KB until setup register 103h says more: the last word is separate from the
+        # first, and past it reads FFFF
         mov     word ptr [0], 0x1111
-        mov     ax, 0x3000
+        mov     ax, 0x7000
         mov     es, ax
         mov     word ptr es:[0xFFFE], 0x2222
         cmp     word ptr [0], 0x1111
         jne     fail
-        mov     ax, 0x4000
+        mov     ax, 0x8000
         mov     es, ax
         mov     word ptr es:[0], 0x3333
         cmp     word ptr es:[0], 0xFFFF
         jne     fail
         cmp     word ptr [0], 0x1111
         jne     fail
+
+        jmp     1f
+fail0:  jmp     fail
+
+        # The cache holds one word of each of these three, which are 4 KB apart
+1:      mov     word ptr [0x2000], 0xA0A0
+        mov     word ptr [0x3000], 0xB1B1
+        mov     word ptr [0x2FFE], 0xC2C2
+        cmp     word ptr [0x2000], 0xA0A0
+        jne     fail0
+        cmp     word ptr [0x3000], 0xB1B1
+        jne     fail0
+        mov     byte ptr [0x2001], 0x5A         # not in the cache now
+        mov     byte ptr [0x3001], 0xA5         # in the cache
+        cmp     word ptr [0x3000], 0xA5B1
+        jne     fail0
+        cmp     word ptr [0x2000], 0x5AA0
+        jne     fail0
+        cmp     word ptr [0x3000], 0xA5B1
+        jne     fail0
+
+        # 8 KB of different words, twice the cache
+        mov     ax, 0x2000
+        mov     es, ax
+        sub     di, di
+        mov     cx, 0x1000
+        mov     ax, 0x1357
+1:      stosw
+        add     ax, 0x1F3D
+        loop    1b
+        sub     di, di
+        mov     cx, 0x1000
+        mov     ax, 0x1357
+1:      scasw
+        jne     fail0
+        add     ax, 0x1F3D
+        loop    1b
+
+        # 4 MB: 640 KB, and RAM at 1 MB. Then the second 128 KB off
+        mov     al, 4
+        mov     dx, 0x103
+        call    setup_write
+        mov     ax, 0x9000
+        mov     es, ax
+        mov     word ptr es:[0xFFFE], 0x4444
+        cmp     word ptr es:[0xFFFE], 0x4444
+        jne     fail0
+        cmp     word ptr [0], 0x1111
+        jne     fail0
+        mov     ax, 0xFFFF
+        mov     es, ax
+        mov     word ptr es:[0x0010], 0x5555    # 100000. The 8042 has A20 on
+        cmp     word ptr es:[0x0010], 0x5555
+        jne     fail0
+        cmp     word ptr [0], 0x1111
+        jne     fail0
+        mov     al, 0x1D
+        mov     dx, 0x104
+        call    setup_write
+        mov     ax, 0x2000
+        mov     es, ax
+        cmp     word ptr es:[0], 0xFFFF
+        jne     fail0
+        mov     al, 0x1F
+        call    setup_write
+        cmp     word ptr es:[0], 0x1357
+        jne     fail0
+        mov     al, 0
+        mov     dx, 0x103
+        call    setup_write
 
         #
         # 2: the lower half of the ROM
@@ -218,6 +294,43 @@ step4:  STEP    0x04
         cmp     al, 0xFE
         jne     fail2
 
+        mov     al, 0x30                # half a count, then the control word again:
+        out     0x43, al                # the next byte is the low one, as in POST 47
+        mov     al, 0x12
+        out     0x40, al
+        mov     al, 0x30
+        out     0x43, al
+        mov     al, 0x55
+        out     0x40, al
+        mov     al, 0xAA
+        out     0x40, al
+        mov     cx, 20
+1:      loop    1b
+        mov     al, 0x00
+        out     0x43, al
+        in      al, 0x40
+        in      al, 0x40
+        cmp     al, 0xAA
+        jne     fail2
+
+        mov     al, 3                   # past the end it goes on from FFFF, as POST 4C
+        out     0x40, al                # needs, with the output high
+        xor     al, al
+        out     0x40, al
+        mov     cx, 20
+1:      loop    1b
+        mov     al, 0x00
+        out     0x43, al
+        in      al, 0x40
+        in      al, 0x40
+        cmp     al, 0xFF
+        jne     fail2
+        mov     al, 0x0A                # the interrupt request is there
+        out     0x20, al
+        in      al, 0x20
+        test    al, 0x01
+        jz      fail2
+
         mov     al, 0x34                # timer 0, mode 2, every 200 periods
         out     0x43, al
         mov     al, 200
@@ -229,7 +342,8 @@ step4:  STEP    0x04
         cmp     word ptr [TICKS], 5
         jb      1b
 
-        mov     ax, 0x260A              # clock/calendar, 1024 Hz
+        mov     ax, 0x280A              # clock/calendar, 256 Hz. Its crystal runs fast in the
+                                        # bench, so 1024 Hz would leave no time but for the handler
         call    cmos_write
         mov     ax, 0x420B
         call    cmos_write
@@ -412,9 +526,155 @@ after_port_92:
         cmp     al, 0x0B
         jne     fail3
 
+        #
+        # 12: the 8042: self test, keyboard, mouse and their interrupts
+        #
+        STEP    0x12
+        mov     al, 0xAA
+        call    kbc_command
+        call    kbc_read
+        cmp     al, 0x55
+        jne     fail3
+        mov     word ptr [KEY_COUNT], 0
+        mov     word ptr [0x09*4], offset keyboard_int
+        mov     word ptr [0x09*4+2], ROM_SEG
+        mov     word ptr [0x74*4], offset mouse_int
+        mov     word ptr [0x74*4+2], ROM_SEG
+        mov     al, 0xF9                # keyboard and cascade
+        out     0x21, al
+        mov     al, 0xEF                # mouse
+        out     0xA1, al
+        mov     al, 0x60                # both on, with interrupts and translation
+        call    kbc_command
+        mov     al, 0x47
+        call    kbc_data
+        sti
+        mov     al, 0xFF                # reset the keyboard: it answers FA AA
+        call    kbc_data
+        mov     bx, 2
+        call    wait_keys
+        cmp     word ptr [KEYS], 0xAAFA
+        jne     fail4
+        mov     al, 0xD4                # turn the mouse on: FA
+        call    kbc_command
+        mov     al, 0xF4
+        call    kbc_data
+        mov     bx, 3
+        call    wait_keys
+        cmp     byte ptr [KEYS+2], 0xFA
+        jne     fail4
+        cli
+        jmp     step13
+fail4:  jmp     fail
+
+        #
+        # 13: the 8042 gates A20 and resets the CPU
+        #
+step13: STEP    0x13
+        in      al, 0x92
+        and     al, 0xFC
+        out     0x92, al
+        mov     word ptr [0x0510], 0xBEEF
+        mov     ax, 0xFFFF
+        mov     es, ax
+        cmp     word ptr es:[0x0520], 0xFFFF
+        jne     fail4
+        mov     al, 0xD1
+        call    kbc_command
+        mov     al, 0xDD
+        call    kbc_data
+        call    kbc_wait
+        WAIT_CARD
+        cmp     word ptr es:[0x0520], 0xBEEF
+        jne     fail4
+        mov     al, 0xD1
+        call    kbc_command
+        mov     al, 0xDF
+        call    kbc_data
+        call    kbc_wait
+        WAIT_CARD
+        cmp     word ptr es:[0x0520], 0xFFFF
+        jne     fail4
+        mov     word ptr [RESUME], 0x9ABC
+        mov     al, 0xFE
+        call    kbc_command
+1:      jmp     1b
+
+after_8042:
+        in      al, 0x64                # the system flag is still what step 12 wrote
+        test    al, 0x04
+        jz      fail4
+
         STEP    0xAA
         hlt
-        jmp     fail3
+        jmp     fail4
+
+
+        # AL to the setup register DX
+setup_write:
+        push    ax
+        mov     al, 0x20
+        out     0x94, al
+        pop     ax
+        out     dx, al
+        push    ax
+        mov     al, 0xA0
+        out     0x94, al
+        pop     ax
+        ret
+
+kbc_command:
+        call    kbc_wait
+        out     0x64, al
+        ret
+
+kbc_data:
+        call    kbc_wait
+        out     0x60, al
+        ret
+
+kbc_wait:
+        push    ax
+1:      in      al, 0x64
+        test    al, 0x02
+        jnz     1b
+        pop     ax
+        ret
+
+kbc_read:
+        in      al, 0x64
+        test    al, 0x01
+        jz      kbc_read
+        in      al, 0x60
+        ret
+
+        # Until BX bytes have come
+wait_keys:
+        sub     cx, cx
+1:      cmp     word ptr [KEY_COUNT], bx
+        jae     2f
+        loop    1b
+        jmp     fail
+2:      ret
+
+mouse_int:
+        push    ax
+        mov     al, 0x20
+        out     0xA0, al
+        jmp     1f
+keyboard_int:
+        push    ax
+1:      push    bx
+        in      al, 0x60
+        mov     bx, ss:[KEY_COUNT]
+        and     bx, 3
+        mov     ss:[KEYS+bx], al
+        inc     word ptr ss:[KEY_COUNT]
+        mov     al, 0x20
+        out     0x20, al
+        pop     bx
+        pop     ax
+        iret
 
 
         # AH = value, AL = address. NMI stays masked

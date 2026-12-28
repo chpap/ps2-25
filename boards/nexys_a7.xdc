@@ -5,16 +5,25 @@
 ## use the same ones. Only ports that the top file has are uncommented:
 ## uncomment more as they are added there.
 ##
+## The DDR2 pins are in nexys_a7_mig.prj: see scripts/create_mig.tcl.
+##
 ## Part: xc7a100tcsg324-1, or xc7a50tcsg324-1 for the A7-50T.
 
 ## Configuration bank voltage
 set_property CFGBVS VCCO [current_design]
 set_property CONFIG_VOLTAGE 3.3 [current_design]
 
-## The button is asynchronous, and the LEDs, the display and the speaker are slow.
+## The button and the keyboard and mouse lines are asynchronous, and the LEDs, the
+## display and the speaker are slow.
 ## The 20 MHz clock needs no line here: Vivado derives it from the MMCM.
-set_false_path -from [get_ports { CPU_RESETN }]
-set_false_path -to [get_ports { LED[*] CA CB CC CD CE CF CG DP AN[*] AUD_PWM AUD_SD }]
+set_false_path -from [get_ports { CPU_RESETN PS2_CLK PS2_DATA MOUSE_CLK MOUSE_DATA }]
+set_false_path -to [get_ports { LED[*] CA CB CC CD CE CF CG DP AN[*] AUD_PWM AUD_SD PS2_CLK PS2_DATA MOUSE_CLK MOUSE_DATA }]
+
+## The system board at 20 MHz and the DDR2 controller at 81 MHz hand requests over with
+## a toggle, which takes at least two clocks to act. The data beside it must be there
+## by then.
+set_max_delay -datapath_only -from [get_clocks -of_objects [get_pins u_mmcm/CLKOUT0]] -to [get_clocks -of_objects [get_nets ui_clk]] 10.0
+set_max_delay -datapath_only -from [get_clocks -of_objects [get_nets ui_clk]] -to [get_clocks -of_objects [get_pins u_mmcm/CLKOUT0]] 10.0
 
 ## Clock signal
 set_property -dict { PACKAGE_PIN E3    IOSTANDARD LVCMOS33 } [get_ports { CLK100MHZ }]; #IO_L12P_T1_MRCC_35 Sch=clk100mhz
@@ -96,9 +105,9 @@ set_property -dict { PACKAGE_PIN C12   IOSTANDARD LVCMOS33 } [get_ports { CPU_RE
 
 ##Pmod Headers
 ##Pmod Header JA
-#set_property -dict { PACKAGE_PIN C17   IOSTANDARD LVCMOS33 } [get_ports { JA[1] }]; #IO_L20N_T3_A19_15 Sch=ja[1]
+set_property -dict { PACKAGE_PIN C17   IOSTANDARD LVCMOS33 PULLUP TRUE } [get_ports { MOUSE_DATA }]; #IO_L20N_T3_A19_15 Sch=ja[1]
 #set_property -dict { PACKAGE_PIN D18   IOSTANDARD LVCMOS33 } [get_ports { JA[2] }]; #IO_L21N_T3_DQS_A18_15 Sch=ja[2]
-#set_property -dict { PACKAGE_PIN E18   IOSTANDARD LVCMOS33 } [get_ports { JA[3] }]; #IO_L21P_T3_DQS_15 Sch=ja[3]
+set_property -dict { PACKAGE_PIN E18   IOSTANDARD LVCMOS33 PULLUP TRUE } [get_ports { MOUSE_CLK }]; #IO_L21P_T3_DQS_15 Sch=ja[3]
 #set_property -dict { PACKAGE_PIN G17   IOSTANDARD LVCMOS33 } [get_ports { JA[4] }]; #IO_L18N_T2_A23_15 Sch=ja[4]
 #set_property -dict { PACKAGE_PIN D17   IOSTANDARD LVCMOS33 } [get_ports { JA[7] }]; #IO_L16N_T2_A27_15 Sch=ja[7]
 #set_property -dict { PACKAGE_PIN E17   IOSTANDARD LVCMOS33 } [get_ports { JA[8] }]; #IO_L16P_T2_A28_15 Sch=ja[8]
@@ -201,8 +210,8 @@ set_property -dict { PACKAGE_PIN D12   IOSTANDARD LVCMOS33 } [get_ports { AUD_SD
 #set_property -dict { PACKAGE_PIN E5    IOSTANDARD LVCMOS33 } [get_ports { UART_RTS }]; #IO_L5N_T0_AD13N_35 Sch=uart_rts
 
 ##USB HID (PS/2)
-#set_property -dict { PACKAGE_PIN F4    IOSTANDARD LVCMOS33 } [get_ports { PS2_CLK }]; #IO_L13P_T2_MRCC_35 Sch=ps2_clk
-#set_property -dict { PACKAGE_PIN B2    IOSTANDARD LVCMOS33 } [get_ports { PS2_DATA }]; #IO_L10N_T1_AD15N_35 Sch=ps2_data
+set_property -dict { PACKAGE_PIN F4    IOSTANDARD LVCMOS33 PULLUP TRUE } [get_ports { PS2_CLK }]; #IO_L13P_T2_MRCC_35 Sch=ps2_clk
+set_property -dict { PACKAGE_PIN B2    IOSTANDARD LVCMOS33 PULLUP TRUE } [get_ports { PS2_DATA }]; #IO_L10N_T1_AD15N_35 Sch=ps2_data
 
 ##SMSC Ethernet PHY
 #set_property -dict { PACKAGE_PIN C9    IOSTANDARD LVCMOS33 } [get_ports { ETH_MDC }]; #IO_L11P_T1_SRCC_16 Sch=eth_mdc

@@ -2,9 +2,10 @@
 // Runs the real BIOS in nexys_a7_top and reports what it does: POST codes, the I/O
 // ports it uses, and where it stops. It is a report, not a test.
 //
-// 33F5381 now gets through its first nine POST steps: ROM checksums, setup
-// registers, clock/calendar, timer, DMA and page registers, and the refresh bit. In
-// step 0Ah it waits for the 8042, which is not here yet. The checksums take 240 ms.
+// 33F5381 passes its ROM checksums, setup registers, clock/calendar, timer, DMA and page
+// registers, the 8042 self test (0A to 0E) and the test of the first 64 KB of RAM (0F).
+// It gets to step 40, the VGA, after 1.5 s. That is not here yet, so it beeps for a
+// long time. A run of 3500 ms takes some minutes.
 //
 //   ./run_bios_tb.sh [milliseconds]
 //
@@ -17,14 +18,36 @@ module bios_tb;
     wire  [3:0] led;
     integer     limit_ms = 100;
 
+    //
+    // Keyboard and mouse. The pull-ups are here.
+    //
+    tri1            ps2_clk, ps2_data, mouse_clk, mouse_data;
+    wire            kb_clock_low, kb_data_low, ms_clock_low, ms_data_low;
+
+    assign  ps2_clk    = kb_clock_low ? 1'b0 : 1'bz;
+    assign  ps2_data   = kb_data_low  ? 1'b0 : 1'bz;
+    assign  mouse_clk  = ms_clock_low ? 1'b0 : 1'bz;
+    assign  mouse_data = ms_data_low  ? 1'b0 : 1'bz;
+
+    ps2_device #(.MOUSE(0)) keyboard (
+        .clock_in(ps2_clk), .data_in(ps2_data), .clock_low(kb_clock_low), .data_low(kb_data_low));
+    ps2_device #(.MOUSE(1)) mouse (
+        .clock_in(mouse_clk), .data_in(mouse_data), .clock_low(ms_clock_low), .data_low(ms_data_low));
+
     nexys_a7_top #(
         .PWR_GOOD_BITS  (6),
         .ROM_FILE       ("bios.mem"),
-        .RAM_KB         (640)
+        .PRESENCE_DETECT(2'b11)                 // 512 KB, for a short memory test
     ) dut (
         .CLK100MHZ  (clk100),
         .CPU_RESETN (1'b1),
         .LED        (led),
+        .ddr2_dq(), .ddr2_dqs_p(), .ddr2_dqs_n(), .ddr2_addr(), .ddr2_ba(), .ddr2_ras_n(), .ddr2_cas_n(),
+        .ddr2_we_n(), .ddr2_ck_p(), .ddr2_ck_n(), .ddr2_cke(), .ddr2_cs_n(), .ddr2_dm(), .ddr2_odt(),
+        .PS2_CLK    (ps2_clk),
+        .PS2_DATA   (ps2_data),
+        .MOUSE_CLK  (mouse_clk),
+        .MOUSE_DATA (mouse_data),
         .CA(), .CB(), .CC(), .CD(), .CE(), .CF(), .CG(), .DP(), .AN(), .AUD_PWM(), .AUD_SD()
     );
 

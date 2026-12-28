@@ -19,10 +19,25 @@ module system_tb;
     wire        ca, cb, cc, cd, ce, cf, cg, dp, aud_pwm, aud_sd;
     integer     errors = 0;
 
+    //
+    // Keyboard and mouse. The pull-ups are here.
+    //
+    tri1            ps2_clk, ps2_data, mouse_clk, mouse_data;
+    wire            kb_clock_low, kb_data_low, ms_clock_low, ms_data_low;
+
+    assign  ps2_clk    = kb_clock_low ? 1'b0 : 1'bz;
+    assign  ps2_data   = kb_data_low  ? 1'b0 : 1'bz;
+    assign  mouse_clk  = ms_clock_low ? 1'b0 : 1'bz;
+    assign  mouse_data = ms_data_low  ? 1'b0 : 1'bz;
+
+    ps2_device #(.MOUSE(0)) keyboard (
+        .clock_in(ps2_clk), .data_in(ps2_data), .clock_low(kb_clock_low), .data_low(kb_data_low));
+    ps2_device #(.MOUSE(1)) mouse (
+        .clock_in(mouse_clk), .data_in(mouse_data), .clock_low(ms_clock_low), .data_low(ms_data_low));
+
     nexys_a7_top #(
         .PWR_GOOD_BITS  (6),
         .ROM_FILE       ("system_test.bin.mem"),
-        .RAM_KB         (256),
         .RTC_XTAL_HZ    (3_276_800)
     ) dut (
         .CLK100MHZ  (clk100),
@@ -30,6 +45,12 @@ module system_tb;
         .LED        (led),
         .CA(ca), .CB(cb), .CC(cc), .CD(cd), .CE(ce), .CF(cf), .CG(cg), .DP(dp),
         .AN         (an),
+        .PS2_CLK    (ps2_clk),
+        .PS2_DATA   (ps2_data),
+        .MOUSE_CLK  (mouse_clk),
+        .MOUSE_DATA (mouse_data),
+        .ddr2_dq(), .ddr2_dqs_p(), .ddr2_dqs_n(), .ddr2_addr(), .ddr2_ba(), .ddr2_ras_n(), .ddr2_cas_n(),
+        .ddr2_we_n(), .ddr2_ck_p(), .ddr2_ck_n(), .ddr2_cke(), .ddr2_cs_n(), .ddr2_dm(), .ddr2_odt(),
         .AUD_PWM    (aud_pwm),
         .AUD_SD     (aud_sd)
     );
@@ -131,7 +152,7 @@ module system_tb;
     always @(negedge clock) begin
         if ($countones(cpu_commands) > 1) check($countones(cpu_commands), 1, "CPU commands at once");
         if (dut.aen && command) check(1, 0, "CPU command during DMA");
-        if ($countones({dut.sb1_sd_oe, dut.sb4_sd_oe, dut.sb5_sd_oe, card_oe}) > 1 && ~dut.aen)
+        if ($countones({dut.sb1_sd_oe, dut.sb3_sd_oe, dut.sb4_sd_oe, dut.sb5_sd_oe, card_oe}) > 1 && ~dut.aen)
             check(1, 0, "two drivers on the data bus");
         if (command && prev_command) check(dut.sa, prev_sa, "address during a command");
         prev_command = command;
@@ -145,6 +166,7 @@ module system_tb;
     //
     // First fetch, and wait states
     //
+    integer     ram_max = 0;
     integer     first_a = -1;
     integer     command_clocks = 0;
     logic       timing_io = 1'b0;
@@ -168,7 +190,10 @@ module system_tb;
                 else if (~timing_inta) begin
                     if (timing_rom)        begin if (command_clocks < rom_min)   rom_min   = command_clocks; end
                     else if (timing_empty) begin if (command_clocks < empty_min) empty_min = command_clocks; end
-                    else if (command_clocks < ram_min) ram_min = command_clocks;
+                    else begin
+                        if (command_clocks < ram_min) ram_min = command_clocks;
+                        if (command_clocks > ram_max) ram_max = command_clocks;
+                    end
                 end
             end
             command_clocks = 0;
@@ -203,11 +228,15 @@ module system_tb;
         check(led[1], 1, "halted LED at the end");
         check(first_a, 24'hFFFFF0, "first fetch");
         check(ram_min, 4, "clocks of a RAM command, one wait state");
+        check(ram_max > 10 && ram_max < 40, 1, "clocks of the slowest RAM command");
+        $display("slowest RAM command: %0d clocks", ram_max);
         check(rom_min, 6, "clocks of a ROM command, two wait states");
         check(empty_min, 9, "clocks of the first byte of a word from empty memory, four wait states");
         check(io_min, 9, "clocks of the first byte of a word I/O cycle, four wait states");
         check(tc_count, 3, "terminal counts");
-        check(cpu_resets, 2, "CPU resets by shutdown and port 92h");
+        check(cpu_resets, 3, "CPU resets by shutdown, port 92h and the 8042");
+        check(keyboard.last_received, 8'hFF, "byte that the keyboard got");
+        check(mouse.last_received, 8'hF4, "byte that the mouse got");
         check(aud_sd, 1, "speaker amplifier on");
 
         // The display shows A twice

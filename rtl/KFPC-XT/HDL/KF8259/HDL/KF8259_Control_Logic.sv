@@ -541,6 +541,10 @@ module KF8259_Control_Logic (
             interrupt_to_cpu <= 1'b0;
         else if (end_of_poll_command == 1'b1)
             interrupt_to_cpu <= 1'b0;
+        // Change from the original: a request that goes away, or is masked, before the
+        // acknowledge takes INT with it. It stayed on and gave a false interrupt 7.
+        else if (control_state == CTL_READY)
+            interrupt_to_cpu <= 1'b0;
         else
             interrupt_to_cpu <= interrupt_to_cpu;
     end

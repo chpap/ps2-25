@@ -94,7 +94,9 @@ module KF8253_Counter (
     end
 
     assign update_counter_config = (internal_data_bus[5:4] != `RL_COUNTER_LATCH) & write_control;
-    assign update_select_read_write = (select_read_write != internal_data_bus[5:4]) & update_counter_config;
+    // Change from the original: every control word starts with the low byte again, not
+    // only one that changes the read/write mode. The BIOS leaves half a count behind.
+    assign update_select_read_write = update_counter_config;
 
     // Read latch
     always_ff @(posedge clock, posedge reset) begin
@@ -368,6 +370,11 @@ module KF8253_Counter (
 
         casez (select_mode)
             `KF8253_CONTROL_MODE_0: begin
+                // Change from the original: past the end it goes on from the top, as on
+                // the 8253. The BIOS measures with it there. It stopped at 0.
+                if (count == 17'b0_0000_0000_0000_0000)
+                    count_next = select_bcd ? 17'h0_9999 : 17'h0_FFFF;
+
                 if (counter_gate == 1'b0)
                     count_next = count;
 
@@ -492,7 +499,7 @@ module KF8253_Counter (
                 `KF8253_CONTROL_MODE_0: begin
                     if (count_period)
                         counter_out <= 1'b1;
-                    else
+                    else if (load_edge)             // high until the next count
                         counter_out <= 1'b0;
                 end
                 `KF8253_CONTROL_MODE_1: begin
