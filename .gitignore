@@ -1,1 +1,4 @@
 /roms/
+
+# scripts/build_nexys_a7.tcl
+/build/

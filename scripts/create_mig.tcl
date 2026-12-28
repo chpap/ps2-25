@@ -1,7 +1,7 @@
 #
 # Adds the DDR2 controller to the open Vivado project: a MIG 7 Series core named
-# mig_ddr2, with the settings of boards/nexys_a7_mig.prj. Once is enough. In the Tcl
-# console of Vivado:
+# mig_ddr2, with the settings of boards/nexys_a7_mig.prj. scripts/build_vivado.sh does
+# this too. For a project of your own, once is enough. In the Tcl console of Vivado:
 #
 #   source <repository>/scripts/create_mig.tcl
 #
