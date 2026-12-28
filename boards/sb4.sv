@@ -24,8 +24,9 @@
 // DMA channel 2 is the diskette, 3 the fixed disk.
 //
 // There is no data sheet for ZM31. Its ports hold what POST writes, tests and reads
-// back (33F5381, F000:0272 to F000:02EA). The setup registers do nothing yet,
-// because the serial and parallel ports that 102h places are not here.
+// back (33F5381, F000:0272 to F000:02EA). 103h and 104h set the RAM, as its code at
+// F000:0D52 and F000:0DAA uses them. 102h does nothing yet, because the serial and
+// parallel ports that it places are not here.
 //
 
 `default_nettype none
@@ -73,6 +74,10 @@ module sb4 (
     output  wire            a20_gate,
     output  wire            cpu_reset_req,
     output  wire            password_lock,
+
+    // RAM, sheet 1
+    output  wire    [2:0]   ram_sel,
+    output  wire    [4:0]   bank_off,
 
     output  logic   [7:0]   post_code
 );
@@ -187,6 +192,10 @@ module sb4 (
                 endcase
         end
     end
+
+
+    assign  ram_sel  = setup_103[2:0];
+    assign  bank_off = setup_104;
 
 
     //

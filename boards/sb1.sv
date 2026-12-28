@@ -7,39 +7,46 @@
 // the same board. Its BIOS is in one ROM, ZM46, instead of ZM11 and ZM12.
 //
 //   ZM3      VL82C102A    memory controller                 in this file
-//              decodes for RAM, ROM and the DS1287
+//              decodes for RAM, ROM, the 8042 and the DS1287
 //              port 61h, NMI and speaker data
 //   ZM46     TC531024     128 KB BIOS ROM, 64K x 16         rom64kx16
-//   J9, J10  30-pin SIMMs system RAM                        in this file
+//   J9, J10  30-pin SIMMs system RAM                        ddr2_ram, in the top file
 //
-//   000000-09FFFF   RAM, as much of it as RAM_KB
+//   000000-09FFFF   RAM
 //   0E0000-0FFFFF   ROM
+//   100000-         RAM
 //   FE0000-FFFFFF   ROM again, where the 80286 starts
+//
+// How much RAM answers comes from sheet 4, where the BIOS writes it to the setup
+// registers 103h and 104h:
+//   ram_sel   0  512 KB       1  640 KB
+//             2  640 KB, and 384 KB from 100000
+//             3  640 KB, and 1408 KB from 100000
+//             4  640 KB, and 3456 KB from 100000
+//             as figure 1 of the VL82C102A data sheet has it
+//   bank_off  a bit for each 128 KB below 640 KB, bit 0 the lowest: 1 = no RAM there
 //
 //   061       port B
 //               write  0 timer 2 gate, 1 speaker data, 2 parity check off,
 //                      3 channel check off
 //               read   the same, 4 refresh toggle, 5 timer 2 out,
 //                      6 channel check, 7 parity check
+//   060, 064  8042, on sheet 3
 //   070, 071  DS1287 address and data, on sheet 5. Bit 7 of 70h masks NMI
 //
-// The RAM is block RAM that stands in for the SIMMs, so there is no RAS and CAS
-// timing, refresh or parity. The Artix-7 100T has about 600 KB of block RAM in
-// all. The 512 KB to 4 MB of the real machine need the DDR2 of the Nexys A7,
-// which this module does not use yet.
+// The DDR2 of the Nexys A7 stands in for the SIMMs, so there is no RAS and CAS timing
+// and no parity here.
 //
-// RAM and ROM have 16 bits. Read data is ready one clock after the address. The
-// address A0 and SBHE# choose the byte lanes of a write. A read always drives both.
+// RAM and ROM have 16 bits. The address A0 and SBHE# choose the byte lanes of a write.
+// A read always drives both.
 //
-// The A20 gate of ZM3 is on sheet 2, where the address is made. On the real board
-// ZM3 also selects the 8042, which is not here yet.
+// The A20 gate of ZM3 is on sheet 2, where the address is made.
 //
 
 `default_nettype none
 
 module sb1 #(
-    parameter   ROM_FILE    = "",
-    parameter   RAM_KB      = 256               // up to 640, in steps of 64
+    parameter   ROM_FILE    = ""
 ) (
     input   wire            clock,
     input   wire            reset,
@@ -56,15 +63,24 @@ module sb1 #(
     input   wire            ior_n,
     input   wire            iow_n,
 
+    // RAM
+    output  wire            ram_cs_n,
+    input   wire    [15:0]  md_in,
+
     // Sheet 2
     output  wire            rom_cs_n,
     output  wire            f16,                // RAM or ROM of this board, 16 bits
     output  wire            nmi,
 
+    // Sheet 3
+    output  wire            kybd_cs_n,
+
     // Sheet 4
     input   wire            refresh_req,
     input   wire            timer_2_out,
     input   wire            password_lock,
+    input   wire    [2:0]   ram_sel,
+    input   wire    [4:0]   bank_off,
 
     // Sheet 5: the strobes of the DS1287
     output  wire            rtc_as,
@@ -79,7 +95,23 @@ module sb1 #(
     // ZM3: memory decode
     //
     assign  rom_cs_n = ~((sa[23:17] == 7'b0000_111) | (sa[23:17] == 7'b1111_111));
-    wire            ram_cs_n = ~(sa < 24'(RAM_KB * 1024));
+
+    logic           ram_here;
+
+    always_comb begin
+        ram_here = 1'b0;
+        if (sa < 24'h0A0000)
+            ram_here = ~bank_off[sa[19:17]] & ((ram_sel != 3'd0) | (sa < 24'h080000));
+        else if (sa >= 24'h100000)
+            case (ram_sel)
+                3'd2:       ram_here = (sa < 24'h160000);
+                3'd3:       ram_here = (sa < 24'h260000);
+                3'd4:       ram_here = (sa < 24'h460000);
+                default:    ram_here = 1'b0;
+            endcase
+    end
+
+    assign  ram_cs_n = ~ram_here;
 
     assign  f16      = ~rom_cs_n | ~ram_cs_n;
 
@@ -102,32 +134,6 @@ module sb1 #(
 
 
     //
-    // J9 and J10: RAM, a block for each byte lane
-    //
-    localparam  WORDS = RAM_KB * 512;
-    localparam  BITS  = $clog2(WORDS);
-
-    (* ram_style = "block" *)   logic   [7:0]   ram_low  [0:WORDS-1];
-    (* ram_style = "block" *)   logic   [7:0]   ram_high [0:WORDS-1];
-    logic   [15:0]  ram_d;
-
-    wire    [BITS-1:0]  ram_a = sa[BITS:1];
-    wire            write = ~ram_cs_n & ~memw_n;
-
-    always_ff @(posedge clock) begin
-        if (write & ~sa[0])
-            ram_low[ram_a] <= sd_in[7:0];
-        ram_d[7:0] <= ram_low[ram_a];
-    end
-
-    always_ff @(posedge clock) begin
-        if (write & ~sbhe_n)
-            ram_high[ram_a] <= sd_in[15:8];
-        ram_d[15:8] <= ram_high[ram_a];
-    end
-
-
-    //
     // ZM3: port B and the NMI mask. A register takes the data as IOW# goes high.
     //
     logic           prev_iow_n = 1'b1;
@@ -139,6 +145,8 @@ module sb1 #(
     wire            port_61 = ~aen & (sa[9:0] == 10'h061);
     wire            port_70 = ~aen & (sa[9:0] == 10'h070);
     wire            port_71 = ~aen & (sa[9:0] == 10'h071);
+
+    assign  kybd_cs_n = aen | ~(sa[9:0] == 10'h060 | sa[9:0] == 10'h064);
 
     always_ff @(posedge clock) begin
         prev_iow_n <= iow_n;
@@ -203,7 +211,7 @@ module sb1 #(
     wire            port_61_oe = port_61 & ~ior_n;
 
     assign  sd_out = port_61_oe ? {8'hFF, 1'b0, channel_check, timer_2_out, refresh_toggle, control_b} :
-                     rom_oe     ? rom_d : ram_d;
+                     rom_oe     ? rom_d : md_in;
     assign  sd_oe  = port_61_oe | rom_oe | (~ram_cs_n & ~memr_n);
 
 endmodule

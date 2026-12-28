@@ -5,8 +5,8 @@
 // IBM PS/2 Model 25 286 (8525-006/-036). This file holds what the FPGA board has
 // to provide in place of the crystals and the power supply, and joins the parts of
 // the system board. Those are split by sheet of the Model 30 286 schematic:
-// sb1 memory, sb2 processor, sb4 system I/O and sb5 clock/calendar. Sheet 3, the
-// drives and the keyboard, and sheet 6, the VGA, are still to come.
+// sb1 memory, sb2 processor, sb3 keyboard and mouse, sb4 system I/O and sb5
+// clock/calendar. Sheet 6, the VGA, is still to come.
 //
 //   clock      20 MHz: CLK of the 80286, which runs at 10 MHz. All of the
 //              system board uses it
@@ -16,12 +16,17 @@
 // The BIOS ROM is a file made by scripts/download_roms.sh and
 // scripts/rom_to_mem.sh.
 //
-// Not here yet: the 8042 with keyboard and mouse, the VGA, the diskette and fixed
-// disk controllers, the serial and parallel ports, the 80287 and the expansion
+// The keyboard is a USB one in the USB HOST connector. The board turns it into a PS/2
+// keyboard. The mouse is a PS/2 one, on a Pmod PS2 in the top row of JA.
+//
+// Not here yet: the VGA, the diskette and fixed disk controllers, the serial and parallel ports, the 80287 and the expansion
 // slots. Their interrupts and DMA requests are tied off, reads from them return
 // FF, and writes to them do nothing.
 //
-// Pins are in nexys_a7.xdc. Benches: boards/TESTBENCH/run_tests.sh
+// RAM is in the DDR2 of the board, up to 4 MB, through the memory controller that
+// scripts/create_mig.tcl makes in Vivado.
+//
+// Pins are in nexys_a7.xdc, but those of the DDR2 are in the memory controller. Benches: boards/TESTBENCH/run_tests.sh
 //
 
 `default_nettype none
@@ -35,9 +40,9 @@ module nexys_a7_top #(
     // or 27F4092 (08/25/88).
     parameter   ROM_FILE        = "33f5381.zm46.mem",
 
-    // System RAM in block RAM, up to 640 in simulation. 256 and the ROM take 93 of
-    // the 135 blocks of the A7-100T. The A7-50T has 75, enough for 128.
-    parameter   RAM_KB          = 256,
+    // Size of the SIMMs that the BIOS is told of: 00 = 4 MB, 01 = 2 MB, 10 = 1 MB,
+    // 11 = 512 KB
+    parameter   PRESENCE_DETECT = 2'b00,
 
     // Crystal of the clock/calendar. The benches raise it.
     parameter   RTC_XTAL_HZ     = 32_768
@@ -51,6 +56,30 @@ module nexys_a7_top #(
     output  wire            CA, CB, CC, CD, CE, CF, CG, DP,
     output  logic   [7:0]   AN,
 
+    // USB HOST connector: the keyboard
+    inout   wire            PS2_CLK,
+    inout   wire            PS2_DATA,
+
+    // Pmod JA, pins 1 and 3: the mouse
+    inout   wire            MOUSE_DATA,
+    inout   wire            MOUSE_CLK,
+
+    // DDR2 memory
+    inout   wire    [15:0]  ddr2_dq,
+    inout   wire    [1:0]   ddr2_dqs_p,
+    inout   wire    [1:0]   ddr2_dqs_n,
+    output  wire    [12:0]  ddr2_addr,
+    output  wire    [2:0]   ddr2_ba,
+    output  wire            ddr2_ras_n,
+    output  wire            ddr2_cas_n,
+    output  wire            ddr2_we_n,
+    output  wire    [0:0]   ddr2_ck_p,
+    output  wire    [0:0]   ddr2_ck_n,
+    output  wire    [0:0]   ddr2_cke,
+    output  wire    [0:0]   ddr2_cs_n,
+    output  wire    [1:0]   ddr2_dm,
+    output  wire    [0:0]   ddr2_odt,
+
     // Headphone jack: the speaker
     output  wire            AUD_PWM,
     output  wire            AUD_SD
@@ -59,19 +88,22 @@ module nexys_a7_top #(
     localparam  CLOCK_HZ = 20_000_000;
 
     //
-    // 100 MHz -> 20 MHz
+    // 100 MHz -> 20 MHz, and 200 MHz for the DDR2 controller
     //
     wire            clkfb_out;
     wire            clkfb;
     wire            clock_mmcm;
     wire            clock;
+    wire            clock_200_mmcm;
+    wire            clock_200;
     wire            locked;
 
     MMCME2_BASE #(
         .CLKIN1_PERIOD      (10.0),
         .DIVCLK_DIVIDE      (1),
         .CLKFBOUT_MULT_F    (10.0),         // VCO at 1000 MHz
-        .CLKOUT0_DIVIDE_F   (50.0)
+        .CLKOUT0_DIVIDE_F   (50.0),
+        .CLKOUT1_DIVIDE     (5)
     ) u_mmcm (
         .CLKIN1     (CLK100MHZ),
         .CLKFBIN    (clkfb),
@@ -79,7 +111,7 @@ module nexys_a7_top #(
         .CLKFBOUTB  (),
         .CLKOUT0    (clock_mmcm),
         .CLKOUT0B   (),
-        .CLKOUT1    (),
+        .CLKOUT1    (clock_200_mmcm),
         .CLKOUT1B   (),
         .CLKOUT2    (),
         .CLKOUT2B   (),
@@ -95,11 +127,12 @@ module nexys_a7_top #(
 
     BUFG u_bufg_fb      (.I(clkfb_out),  .O(clkfb));
     BUFG u_bufg_clock   (.I(clock_mmcm), .O(clock));
+    BUFG u_bufg_200     (.I(clock_200_mmcm), .O(clock_200));
 
 
     //
-    // POWER GOOD: goes high once the clock is locked and the button has been up
-    // for the whole delay
+    // POWER GOOD: goes high once the clock is locked, the DDR2 is ready and the button
+    // has been up for the whole delay
     //
     (* ASYNC_REG = "TRUE" *)
     logic   [1:0]                   locked_sync = 2'b00;
@@ -107,9 +140,10 @@ module nexys_a7_top #(
     logic   [1:0]                   button_n_sync = 2'b00;
     logic   [PWR_GOOD_BITS-1:0]     pwr_good_count = '0;
     logic                           pwr_good = 1'b0;
+    wire                            ddr2_ready;
 
     always_ff @(posedge clock) begin
-        locked_sync   <= {locked_sync[0], locked};
+        locked_sync   <= {locked_sync[0], locked & ddr2_ready};
         button_n_sync <= {button_n_sync[0], CPU_RESETN};
     end
 
@@ -160,6 +194,11 @@ module nexys_a7_top #(
     wire            password_lock;
     wire            rom_cs_n;
     wire            f16;
+    wire            ram_cs_n;
+    wire            ram_ready;
+    wire    [15:0]  ram_d;
+    wire    [2:0]   ram_sel;
+    wire    [4:0]   bank_off;
     wire            ale;
     wire            halted;
     wire            inta_n;
@@ -183,6 +222,8 @@ module nexys_a7_top #(
 
     wire    [15:0]  sb1_sd;
     wire            sb1_sd_oe;
+    wire    [7:0]   sb3_sd;
+    wire            sb3_sd_oe;
     wire    [7:0]   sb4_sd;
     wire            sb4_sd_oe;
     wire    [7:0]   sb5_sd;
@@ -202,11 +243,6 @@ module nexys_a7_top #(
     wire            io_ch_rdy   = 1'b1;
     wire            io_ch_ck_n  = 1'b1;
 
-    // The 8042 gates A20 and resets the CPU too. Its pins are high from reset. A20 has
-    // to be, or the 80286 could not fetch from FFFFF0.
-    wire            kbc_a20     = 1'b1;
-    wire            kbc_reset_n = 1'b1;
-
     // DMA 1 moves bytes on SD7-SD0, but odd bytes of memory are on SD15-SD8, so
     // they cross over
     wire            dma_byte    = aen & (dack_n[7:5] == 3'b111);
@@ -214,6 +250,7 @@ module nexys_a7_top #(
 
     // Data that a card gets
     wire    [15:0]  read_sd     = sb1_sd_oe  ? sb1_sd :
+                                  sb3_sd_oe  ? {8'hFF, sb3_sd} :
                                   sb4_sd_oe  ? {8'hFF, sb4_sd} :
                                   sb5_sd_oe  ? {8'hFF, sb5_sd} :
                                   slot_sd_oe ? slot_sd : 16'hFFFF;
@@ -231,13 +268,13 @@ module nexys_a7_top #(
     wire            refresh_req;
     wire            timer_2_out;
     wire            speaker;
+    wire            kybd_cs_n;
     wire            rtc_as;
     wire            rtc_ds_n;
     wire            rtc_rw_n;
 
     sb1 #(
-        .ROM_FILE       (ROM_FILE),
-        .RAM_KB         (RAM_KB)
+        .ROM_FILE       (ROM_FILE)
     ) u_sb1 (
         .clock          (clock),
         .reset          (reset),
@@ -253,6 +290,9 @@ module nexys_a7_top #(
         .ior_n          (ior_n),
         .iow_n          (iow_n),
 
+        .ram_cs_n       (ram_cs_n),
+        .md_in          (ram_d),
+
         .rom_cs_n       (rom_cs_n),
         .f16            (f16),
         .nmi            (nmi),
@@ -260,6 +300,10 @@ module nexys_a7_top #(
         .refresh_req    (refresh_req),
         .timer_2_out    (timer_2_out),
         .password_lock  (password_lock),
+        .ram_sel        (ram_sel),
+        .bank_off       (bank_off),
+
+        .kybd_cs_n      (kybd_cs_n),
 
         .rtc_as         (rtc_as),
         .rtc_ds_n       (rtc_ds_n),
@@ -267,6 +311,93 @@ module nexys_a7_top #(
 
         .io_ch_ck_n     (io_ch_ck_n),
         .speaker        (speaker)
+    );
+
+
+    //
+    // J9 and J10 on sheet 1: RAM, in the DDR2
+    //
+    wire            ui_clk;
+    wire            ui_reset;
+    wire    [26:0]  app_addr;
+    wire    [2:0]   app_cmd;
+    wire            app_en;
+    wire            app_rdy;
+    wire    [127:0] app_wdf_data;
+    wire    [15:0]  app_wdf_mask;
+    wire            app_wdf_wren;
+    wire            app_wdf_end;
+    wire            app_wdf_rdy;
+    wire    [127:0] app_rd_data;
+    wire            app_rd_data_valid;
+
+    ddr2_ram u_ddr2_ram (
+        .clock              (clock),
+        .cs_n               (ram_cs_n),
+        .a                  (sa[22:0]),
+        .be_n               ({sbhe_n, sa[0]}),
+        .rd_n               (memr_n),
+        .wr_n               (memw_n),
+        .d_in               (write_sd),
+        .d_out              (ram_d),
+        .ready              (ram_ready),
+
+        .ui_clk             (ui_clk),
+        .ui_reset           (ui_reset),
+        .app_addr           (app_addr),
+        .app_cmd            (app_cmd),
+        .app_en             (app_en),
+        .app_rdy            (app_rdy),
+        .app_wdf_data       (app_wdf_data),
+        .app_wdf_mask       (app_wdf_mask),
+        .app_wdf_wren       (app_wdf_wren),
+        .app_wdf_end        (app_wdf_end),
+        .app_wdf_rdy        (app_wdf_rdy),
+        .app_rd_data        (app_rd_data),
+        .app_rd_data_valid  (app_rd_data_valid)
+    );
+
+    mig_ddr2 u_mig (
+        .ddr2_dq                (ddr2_dq),
+        .ddr2_dqs_p             (ddr2_dqs_p),
+        .ddr2_dqs_n             (ddr2_dqs_n),
+        .ddr2_addr              (ddr2_addr),
+        .ddr2_ba                (ddr2_ba),
+        .ddr2_ras_n             (ddr2_ras_n),
+        .ddr2_cas_n             (ddr2_cas_n),
+        .ddr2_we_n              (ddr2_we_n),
+        .ddr2_ck_p              (ddr2_ck_p),
+        .ddr2_ck_n              (ddr2_ck_n),
+        .ddr2_cke               (ddr2_cke),
+        .ddr2_cs_n              (ddr2_cs_n),
+        .ddr2_dm                (ddr2_dm),
+        .ddr2_odt               (ddr2_odt),
+
+        // 200 MHz, which is its reference clock too
+        .sys_clk_i              (clock_200),
+        .sys_rst                (locked),           // active low
+        .init_calib_complete    (ddr2_ready),
+
+        .ui_clk                 (ui_clk),
+        .ui_clk_sync_rst        (ui_reset),
+        .app_addr               (app_addr),
+        .app_cmd                (app_cmd),
+        .app_en                 (app_en),
+        .app_rdy                (app_rdy),
+        .app_wdf_data           (app_wdf_data),
+        .app_wdf_mask           (app_wdf_mask),
+        .app_wdf_wren           (app_wdf_wren),
+        .app_wdf_end            (app_wdf_end),
+        .app_wdf_rdy            (app_wdf_rdy),
+        .app_rd_data            (app_rd_data),
+        .app_rd_data_valid      (app_rd_data_valid),
+        .app_rd_data_end        (),
+        .app_sr_req             (1'b0),
+        .app_ref_req            (1'b0),
+        .app_zq_req             (1'b0),
+        .app_sr_active          (),
+        .app_ref_ack            (),
+        .app_zq_ack             ()
     );
 
 
@@ -293,7 +424,7 @@ module nexys_a7_top #(
         .a20_gate       (a20_gate),
         .cs16_n         (~(memory_cycle & f16)),
         .rom_cs_n       (rom_cs_n),
-        .io_ch_rdy      (io_ch_rdy),
+        .io_ch_rdy      (io_ch_rdy & ram_ready),
 
         .sa             (cpu_sa),
         .sbhe_n         (cpu_sbhe_n),
@@ -313,6 +444,56 @@ module nexys_a7_top #(
 
 
     //
+    // Sheet 3: keyboard and mouse
+    //
+    wire            kb_clock_low;
+    wire            kb_data_low;
+    wire            ms_clock_low;
+    wire            ms_data_low;
+    wire            kbc_reset_n;
+    wire            kbc_a20;
+    wire            keyboard_irq;
+    wire            mouse_irq;
+
+    sb3 #(
+        .CLOCK_HZ       (CLOCK_HZ)
+    ) u_sb3 (
+        .clock          (clock),
+        .reset          (reset),
+
+        .kybd_cs_n      (kybd_cs_n),
+        .sa2            (cpu_sa[2]),
+        .ior_n          (cpu_ior_n),
+        .iow_n          (cpu_iow_n),
+        .sd_in          (cpu_sd[7:0]),
+        .sd_out         (sb3_sd),
+        .sd_oe          (sb3_sd_oe),
+
+        .presence_detect(PRESENCE_DETECT),
+
+        .kb_clock_in    (PS2_CLK),
+        .kb_clock_low   (kb_clock_low),
+        .kb_data_in     (PS2_DATA),
+        .kb_data_low    (kb_data_low),
+        .ms_clock_in    (MOUSE_CLK),
+        .ms_clock_low   (ms_clock_low),
+        .ms_data_in     (MOUSE_DATA),
+        .ms_data_low    (ms_data_low),
+
+        .kbc_reset_n    (kbc_reset_n),
+        .kbc_a20        (kbc_a20),
+        .keyboard_irq   (keyboard_irq),
+        .mouse_irq      (mouse_irq)
+    );
+
+    // Open drain, with pull-ups in the FPGA
+    assign  PS2_CLK    = kb_clock_low ? 1'b0 : 1'bz;
+    assign  PS2_DATA   = kb_data_low  ? 1'b0 : 1'bz;
+    assign  MOUSE_CLK  = ms_clock_low ? 1'b0 : 1'bz;
+    assign  MOUSE_DATA = ms_data_low  ? 1'b0 : 1'bz;
+
+
+    //
     // Sheet 4: interrupts, DMA, timer and system control
     //
     wire            rtc_irq;
@@ -322,13 +503,13 @@ module nexys_a7_top #(
         .clock          (clock),
         .reset          (reset),
 
-        .irq            ({7'b0000000, rtc_irq, 8'b00000000}),
+        .irq            ({3'b000, mouse_irq, 3'b000, rtc_irq, 6'b000000, keyboard_irq, 1'b0}),
         .inta_n         (inta_n),
         .intr           (intr),
 
         .hold           (hold),
         .hlda           (hlda),
-        .io_ch_rdy      (io_ch_rdy),
+        .io_ch_rdy      (io_ch_rdy & ram_ready),
         .drq            (slot_drq),
         .dack_n         (dack_n),
         .tc             (tc),
@@ -356,6 +537,8 @@ module nexys_a7_top #(
         .a20_gate       (a20_gate),
         .cpu_reset_req  (hot_reset),
         .password_lock  (password_lock),
+        .ram_sel        (ram_sel),
+        .bank_off       (bank_off),
 
         .post_code      (post_code)
     );

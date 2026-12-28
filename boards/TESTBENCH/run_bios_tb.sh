@@ -20,7 +20,7 @@ cp "roms/$ROM.zm46.mem" "$BUILD_DIR/bios.mem"
 
 verilator --binary --timing -j 2 -O3 -Wno-fatal -Wno-lint -Wno-style $INCLUDES \
     --top-module bios_tb --Mdir "$BUILD_DIR/obj" -o bios_tb \
-    boards/TESTBENCH/bios_tb.sv boards/TESTBENCH/xilinx_stubs.sv $SOURCES \
+    boards/TESTBENCH/bios_tb.sv boards/TESTBENCH/ps2_device.sv boards/TESTBENCH/xilinx_stubs.sv $SOURCES \
     > "$BUILD_DIR/build.log" 2>&1 || { cat "$BUILD_DIR/build.log"; exit 1; }
 
 cd "$BUILD_DIR"
