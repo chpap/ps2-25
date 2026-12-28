@@ -5,10 +5,11 @@
 #
 #   source <repository>/scripts/create_mig.tcl
 #
-# The settings are those that Digilent's reference manual gives for the board: part
-# MT47H64M16HR-25E, 3077 ps (650 Mb/s), 16 bits with data mask and chip select, 50 ohm
-# RTT, internal Vref, 50 ohm internal termination. The input clock is 200 MHz, not
-# buffered, and is the reference clock too. The reset is active low.
+# The settings are Digilent's own project for the Nexys 4 DDR, with two changes. The clock
+# period is 3077 ps (650 Mb/s), which their reference manual recommends, and not 3333.
+# The ratio is 4:1 and not 2:1, so that one word of the user interface is a whole burst
+# of 128 bits, as ddr2_ram.sv needs. The input clock is 200 MHz, not buffered, and is
+# the reference clock too. The reset is active low.
 #
 
 set prj [file normalize [file join [file dirname [info script]] .. boards nexys_a7_mig.prj]]
