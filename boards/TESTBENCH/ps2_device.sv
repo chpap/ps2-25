@@ -1,6 +1,7 @@
 //
 // A PS/2 keyboard or mouse for the benches. It answers a reset with FA, AA and, as a
-// mouse, 00, and any other byte with FA. The bench makes it send more with send().
+// mouse, 00. A mouse answers F2 with FA and its ID, 00. Any other byte gets FA. The
+// bench makes it send more with send().
 //
 
 `timescale 1ns/1ps
@@ -62,6 +63,7 @@ module ps2_device #(
                         queue.push_back(8'hAA);
                         if (MOUSE) queue.push_back(8'h00);
                     end
+                    if (MOUSE && value == 8'hF2) queue.push_back(8'h00);
                 end
                 high_us = 0;
             end

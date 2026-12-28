@@ -2,10 +2,13 @@
 // Runs the real BIOS in nexys_a7_top and reports what it does: POST codes, the I/O
 // ports it uses, and where it stops. It is a report, not a test.
 //
-// 33F5381 passes its ROM checksums, setup registers, clock/calendar, timer, DMA and page
-// registers, the 8042 self test (0A to 0E) and the test of the first 64 KB of RAM (0F).
-// It gets to step 40, the VGA, after 1.5 s. That is not here yet, so it beeps for a
-// long time. A run of 3500 ms takes some minutes.
+// 33F5381, in simulated time and with 512 KB:
+//     0.3 s   0F   the 8042 has passed its self test
+//     1.5 s   40   no VGA: it beeps for 6 s and goes on
+//     7.8 s   49   interrupts, timers
+//     7.9 s   52   the test of all RAM, 5 s
+//    13.7 s   56   protected mode has passed, and the keyboard test starts
+// One second of it takes about a minute. The VGA is not here yet.
 //
 //   ./run_bios_tb.sh [milliseconds]
 //
@@ -52,6 +55,12 @@ module bios_tb;
     );
 
     always #5 clk100 = ~clk100;
+
+    // The keyboard reports that it is well half a second after power on
+    initial begin
+        #500_000_000;
+        keyboard.send(8'hAA);
+    end
 
     wire clock = dut.clock;
 
