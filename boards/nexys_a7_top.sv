@@ -198,7 +198,7 @@ module nexys_a7_top #(
     wire            ram_ready;
     wire    [15:0]  ram_d;
     wire    [2:0]   ram_sel;
-    wire    [4:0]   bank_off;
+    wire    [4:0]   bank_on;
     wire            ale;
     wire            halted;
     wire            inta_n;
@@ -301,7 +301,7 @@ module nexys_a7_top #(
         .timer_2_out    (timer_2_out),
         .password_lock  (password_lock),
         .ram_sel        (ram_sel),
-        .bank_off       (bank_off),
+        .bank_on        (bank_on),
 
         .kybd_cs_n      (kybd_cs_n),
 
@@ -538,7 +538,7 @@ module nexys_a7_top #(
         .cpu_reset_req  (hot_reset),
         .password_lock  (password_lock),
         .ram_sel        (ram_sel),
-        .bank_off       (bank_off),
+        .bank_on        (bank_on),
 
         .post_code      (post_code)
     );

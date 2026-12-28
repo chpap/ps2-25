@@ -24,7 +24,7 @@
 //             3  640 KB, and 1408 KB from 100000
 //             4  640 KB, and 3456 KB from 100000
 //             as figure 1 of the VL82C102A data sheet has it
-//   bank_off  a bit for each 128 KB below 640 KB, bit 0 the lowest: 1 = no RAM there
+//   bank_on   a bit for each 128 KB below 640 KB, bit 0 the lowest: 0 = no RAM there
 //
 //   061       port B
 //               write  0 timer 2 gate, 1 speaker data, 2 parity check off,
@@ -80,7 +80,7 @@ module sb1 #(
     input   wire            timer_2_out,
     input   wire            password_lock,
     input   wire    [2:0]   ram_sel,
-    input   wire    [4:0]   bank_off,
+    input   wire    [4:0]   bank_on,
 
     // Sheet 5: the strobes of the DS1287
     output  wire            rtc_as,
@@ -101,7 +101,7 @@ module sb1 #(
     always_comb begin
         ram_here = 1'b0;
         if (sa < 24'h0A0000)
-            ram_here = ~bank_off[sa[19:17]] & ((ram_sel != 3'd0) | (sa < 24'h080000));
+            ram_here = bank_on[sa[19:17]] & ((ram_sel != 3'd0) | (sa < 24'h080000));
         else if (sa >= 24'h100000)
             case (ram_sel)
                 3'd2:       ram_here = (sa < 24'h160000);

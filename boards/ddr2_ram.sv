@@ -129,7 +129,7 @@ module ddr2_ram (
     assign  d_out = line[{a[3:1], 4'b0000} +: 16];
 
     // A write may end once the DDR2 can take it
-    assign  ready = ~(rd | wr) | (rd & seen & hit) | (wr & seen & ~busy);
+    assign  ready = ~(rd | wr) | (rd & seen & hit) | (wr & seen & ~busy & ~fetching);
 
     always_ff @(posedge clock) begin
         ack_sync <= {ack_sync[0], ui_toggle};

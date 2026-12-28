@@ -141,17 +141,18 @@ fail0:  jmp     fail
         jne     fail0
         cmp     word ptr [0], 0x1111
         jne     fail0
-        mov     al, 0x02
+        mov     al, 0x1D
         mov     dx, 0x104
         call    setup_write
         mov     ax, 0x2000
         mov     es, ax
         cmp     word ptr es:[0], 0xFFFF
         jne     fail0
-        mov     al, 0
+        mov     al, 0x1F
         call    setup_write
         cmp     word ptr es:[0], 0x1357
         jne     fail0
+        mov     al, 0
         mov     dx, 0x103
         call    setup_write
 

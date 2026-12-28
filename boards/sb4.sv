@@ -25,8 +25,9 @@
 //
 // There is no data sheet for ZM31. Its ports hold what POST writes, tests and reads
 // back (33F5381, F000:0272 to F000:02EA). 103h and 104h set the RAM, as its code at
-// F000:0D52 and F000:0DAA uses them. 102h does nothing yet, because the serial and
-// parallel ports that it places are not here.
+// F000:0D52 and F000:0DAA uses them. POST leaves 1Fh in 104h before it tests RAM, so
+// a 1 there puts a bank on. That it starts with 1Fh is a guess. 102h does nothing yet,
+// because the serial and parallel ports that it places are not here.
 //
 
 `default_nettype none
@@ -77,7 +78,7 @@ module sb4 (
 
     // RAM, sheet 1
     output  wire    [2:0]   ram_sel,
-    output  wire    [4:0]   bank_off,
+    output  wire    [4:0]   bank_on,
 
     output  logic   [7:0]   post_code
 );
@@ -179,7 +180,7 @@ module sb4 (
             setup_n   <= 2'b11;
             setup_102 <= 8'h00;
             setup_103 <= 4'h0;
-            setup_104 <= 5'h00;
+            setup_104 <= 5'h1F;
         end
         else if (write) begin
             if (port_94)
@@ -195,7 +196,7 @@ module sb4 (
 
 
     assign  ram_sel  = setup_103[2:0];
-    assign  bank_off = setup_104;
+    assign  bank_on = setup_104;
 
 
     //
