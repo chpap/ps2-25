@@ -294,6 +294,25 @@ step4:  STEP    0x04
         cmp     al, 0xFE
         jne     fail2
 
+        mov     al, 0x30                # half a count, then the control word again:
+        out     0x43, al                # the next byte is the low one, as in POST 47
+        mov     al, 0x12
+        out     0x40, al
+        mov     al, 0x30
+        out     0x43, al
+        mov     al, 0x55
+        out     0x40, al
+        mov     al, 0xAA
+        out     0x40, al
+        mov     cx, 20
+1:      loop    1b
+        mov     al, 0x00
+        out     0x43, al
+        in      al, 0x40
+        in      al, 0x40
+        cmp     al, 0xAA
+        jne     fail2
+
         mov     al, 0x34                # timer 0, mode 2, every 200 periods
         out     0x43, al
         mov     al, 200
@@ -305,7 +324,8 @@ step4:  STEP    0x04
         cmp     word ptr [TICKS], 5
         jb      1b
 
-        mov     ax, 0x260A              # clock/calendar, 1024 Hz
+        mov     ax, 0x280A              # clock/calendar, 256 Hz. Its crystal runs fast in the
+                                        # bench, so 1024 Hz would leave no time but for the handler
         call    cmos_write
         mov     ax, 0x420B
         call    cmos_write

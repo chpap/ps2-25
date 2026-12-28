@@ -94,7 +94,9 @@ module KF8253_Counter (
     end
 
     assign update_counter_config = (internal_data_bus[5:4] != `RL_COUNTER_LATCH) & write_control;
-    assign update_select_read_write = (select_read_write != internal_data_bus[5:4]) & update_counter_config;
+    // Change from the original: every control word starts with the low byte again, not
+    // only one that changes the read/write mode. The BIOS leaves half a count behind.
+    assign update_select_read_write = update_counter_config;
 
     // Read latch
     always_ff @(posedge clock, posedge reset) begin
