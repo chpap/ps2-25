@@ -2,7 +2,7 @@
 # Sources of boards/nexys_a7_top.sv, for the simulation scripts. Source this from
 # the root of the repository: it sets SOURCES and INCLUDES.
 #
-# Vivado needs the same list, and nexys_a7.xdc.
+# scripts/build_nexys_a7.tcl has the same list for Vivado.
 #
 
 if [ ! -f rtl/SPK286/rtl/spk286.sv ]; then
