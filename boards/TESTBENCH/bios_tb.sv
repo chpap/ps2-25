@@ -4,11 +4,10 @@
 //
 // 33F5381, in simulated time and with 512 KB:
 //     0.3 s   0F   the 8042 has passed its self test
-//     1.5 s   40   no VGA: it beeps for 6 s and goes on
-//     7.8 s   49   interrupts, timers
-//     7.9 s   52   the test of all RAM, 5 s
-//    13.7 s   56   protected mode has passed, and the keyboard test starts
-// One second of it takes about a minute. The VGA is not here yet.
+//     1.4 s   40   the test of the VGA, 0.8 s
+//     2.3 s   52   the test of all RAM, which counts on the screen
+// One second of it takes one to two minutes. It prints the text on the screen every
+// half second, and writes the screen to screen.ppm in the build directory.
 //
 //   ./run_bios_tb.sh [milliseconds]
 //
@@ -20,6 +19,8 @@ module bios_tb;
     logic       clk100 = 1'b0;
     wire  [3:0] led;
     integer     limit_ms = 100;
+    wire  [3:0] vga_r, vga_g, vga_b;
+    wire        vga_hs, vga_vs;
 
     //
     // Keyboard and mouse. The pull-ups are here.
@@ -51,7 +52,7 @@ module bios_tb;
         .PS2_DATA   (ps2_data),
         .MOUSE_CLK  (mouse_clk),
         .MOUSE_DATA (mouse_data),
-        .CA(), .CB(), .CC(), .CD(), .CE(), .CF(), .CG(), .DP(), .AN(), .AUD_PWM(), .AUD_SD()
+        .CA(), .CB(), .CC(), .CD(), .CE(), .CF(), .CG(), .DP(), .AN(), .VGA_R(vga_r), .VGA_G(vga_g), .VGA_B(vga_b), .VGA_HS(vga_hs), .VGA_VS(vga_vs), .AUD_PWM(), .AUD_SD()
     );
 
     always #5 clk100 = ~clk100;
@@ -96,11 +97,55 @@ module bios_tb;
         if (io_end & ~dut.u_sb2.iowc_n) access(1'b0, dut.sa[15:0], dut.cpu_sd[7:0]);
     end
 
+    //
+    // The screen, from the pins of the connector: a line starts with VGA_HS and a frame
+    // with VGA_VS. screen.ppm gets a new one every half second, and at the end.
+    //
+    logic   [11:0]  screen [0:524][0:899];
+    integer         x = 0, y = 0;
+    logic           last_hs = 1'b0, last_vs = 1'b0;
+
+    always @(negedge dut.dot_clock) begin
+        if (y < 525 && x < 900) screen[y][x] = {vga_r, vga_g, vga_b};
+        x++;
+        if (vga_hs != last_hs && vga_hs == ~dut.u_sb6.zm18_vga.misc[6]) begin x = 0; y++; end
+        if (vga_vs != last_vs && vga_vs == ~dut.u_sb6.zm18_vga.misc[7]) y = 0;
+        last_hs = vga_hs;
+        last_vs = vga_vs;
+    end
+
+    task save_screen;
+        integer file;
+        file = $fopen("screen.ppm", "wb");
+        $fwrite(file, "P6\n900 525\n255\n");
+        for (int j = 0; j < 525; j++)
+            for (int i = 0; i < 900; i++)
+                $fwrite(file, "%c%c%c", {2{screen[j][i][11:8]}}, {2{screen[j][i][7:4]}}, {2{screen[j][i][3:0]}});
+        $fclose(file);
+    endtask
+
+    // The text on it, for the 80 column modes
+    task print_text;
+        logic [7:0] c;
+        $display("%9.1f us  screen, POST code %02X:", $realtime / 1000.0, dut.post_code);
+        for (int j = 0; j < 25; j++) begin
+            $write("  |");
+            for (int i = 0; i < 80; i++) begin
+                c = dut.u_sb6.map[0].dram.mem[(j*80 + i) * 2];
+                $write("%c", (c >= 8'h20 && c < 8'h7F) ? c : (c == 8'h00) ? 8'h20 : 8'h2E);
+            end
+            $display("|");
+        end
+    endtask
+
     initial begin
         void'($value$plusargs("ms=%d", limit_ms));
         for (int i = 0; i < limit_ms; i++) begin
             #1_000_000;
+            if (i % 500 == 499) begin save_screen; print_text; end
         end
+        save_screen;
+        print_text;
         $display("%9.1f us  stopped here, last fetch %06X, POST code %02X, halted %b",
                  $realtime / 1000.0, fetch_a, dut.post_code, led[1]);
         for (int i = 0; i < 1024; i++)

@@ -67,6 +67,16 @@ if [[ ddr2_ram == *"$FILTER"* ]]; then
     report ddr2_ram "$log"
 fi
 
+if [[ vga == *"$FILTER"* ]]; then
+    dir=$BUILD_DIR/vga; log=$dir/run.log
+    mkdir -p "$dir"
+    { verilator --binary --timing -j 2 -O3 -Wno-fatal -Wno-lint -Wno-style --top-module vga_tb \
+          --Mdir "$dir/obj" -o vga_tb boards/TESTBENCH/vga_tb.sv boards/sb6.sv rtl/misc/ibm_vga*.sv \
+          rtl/misc/imsg171.sv rtl/misc/vram64kx8.sv rtl/misc/ls245.sv \
+          && (cd "$dir" && timeout 300 obj/vga_tb +ppm); } > "$log" 2>&1
+    report vga "$log"
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [ $fail -eq 0 ] && [ $pass -gt 0 ]
