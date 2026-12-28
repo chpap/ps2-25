@@ -2,10 +2,10 @@
 // Runs the real BIOS in nexys_a7_top and reports what it does: POST codes, the I/O
 // ports it uses, and where it stops. It is a report, not a test.
 //
-// 33F5381 gets through its first fourteen POST steps: ROM checksums, setup registers,
-// clock/calendar, timer, DMA and page registers, the refresh bit, and the 8042 with its
-// self test (0A to 0E). At 300 ms it is in step 0F, the test of the first 64 KB of RAM.
-// The checksums before that take 240 ms. The VGA, which comes later, is not here yet.
+// 33F5381 passes its ROM checksums, setup registers, clock/calendar, timer, DMA and page
+// registers, the 8042 self test (0A to 0E) and the test of the first 64 KB of RAM (0F).
+// It gets to step 40, the VGA, after 1.5 s. That is not here yet, so it beeps for a
+// long time. A run of 3500 ms takes some minutes.
 //
 //   ./run_bios_tb.sh [milliseconds]
 //
