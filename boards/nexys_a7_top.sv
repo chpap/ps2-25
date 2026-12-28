@@ -5,11 +5,12 @@
 // IBM PS/2 Model 25 286 (8525-006/-036). This file holds what the FPGA board has
 // to provide in place of the crystals and the power supply, and joins the parts of
 // the system board. Those are split by sheet of the Model 30 286 schematic:
-// sb1 memory, sb2 processor, sb3 keyboard and mouse, sb4 system I/O and sb5
-// clock/calendar. Sheet 6, the VGA, is still to come.
+// sb1 memory, sb2 processor, sb3 keyboard and mouse, sb4 system I/O, sb5
+// clock/calendar and sb6 VGA.
 //
 //   clock      20 MHz: CLK of the 80286, which runs at 10 MHz. All of the
 //              system board uses it
+//   dot_clock  25.175 or 28.322 MHz, for the picture. The VGA picks one
 //   pwr_good   POWER GOOD from the power supply; pressing CPU RESET drops it,
 //              like switching the machine off and on again
 //
@@ -19,14 +20,18 @@
 // The keyboard is a USB one in the USB HOST connector. The board turns it into a PS/2
 // keyboard. The mouse is a PS/2 one, on a Pmod PS2 in the top row of JA.
 //
-// Not here yet: the VGA, the diskette and fixed disk controllers, the serial and parallel ports, the 80287 and the expansion
-// slots. Their interrupts and DMA requests are tied off, reads from them return
-// FF, and writes to them do nothing.
+// Not here yet: the diskette and fixed disk controllers, the serial and parallel
+// ports, the 80287 and the expansion slots. Their interrupts and DMA requests are tied
+// off, reads from them return FF, and writes to them do nothing.
 //
 // RAM is in the DDR2 of the board, up to 4 MB, through the memory controller that
 // scripts/create_mig.tcl makes in Vivado.
 //
-// Pins are in nexys_a7.xdc, but those of the DDR2 are in the memory controller. Benches: boards/TESTBENCH/run_tests.sh
+// The VGA connector has 4 bits for each colour. The palette of the VGA has 6, and the
+// lower two are left out.
+//
+// Pins are in nexys_a7.xdc, but those of the DDR2 are in the memory controller.
+// Benches: boards/TESTBENCH/run_tests.sh
 //
 
 `default_nettype none
@@ -45,7 +50,11 @@ module nexys_a7_top #(
     parameter   PRESENCE_DETECT = 2'b00,
 
     // Crystal of the clock/calendar. The benches raise it.
-    parameter   RTC_XTAL_HZ     = 32_768
+    parameter   RTC_XTAL_HZ     = 32_768,
+
+    // Video memory: 16 for 256 KB, 15 for 128 KB. The A7-50T has block RAM for 128 KB
+    // only, which is enough for all modes but those of 640 x 480.
+    parameter   VGA_MAP_BITS    = 16
 ) (
     input   wire            CLK100MHZ,
     input   wire            CPU_RESETN,     // red button, low when pressed
@@ -63,6 +72,13 @@ module nexys_a7_top #(
     // Pmod JA, pins 1 and 3: the mouse
     inout   wire            MOUSE_DATA,
     inout   wire            MOUSE_CLK,
+
+    // VGA connector
+    output  logic   [3:0]   VGA_R,
+    output  logic   [3:0]   VGA_G,
+    output  logic   [3:0]   VGA_B,
+    output  logic           VGA_HS,
+    output  logic           VGA_VS,
 
     // DDR2 memory
     inout   wire    [15:0]  ddr2_dq,
@@ -131,7 +147,53 @@ module nexys_a7_top #(
 
 
     //
-    // POWER GOOD: goes high once the clock is locked, the DDR2 is ready and the button
+    // Y2 and Y3 of sheet 6, the dot clocks: 25.1736 and 28.3203 MHz, which is 0.006%
+    // less than the crystals
+    //
+    wire            clock_100;
+    wire            clkfb_vga_out;
+    wire            clkfb_vga;
+    wire            clock_25_mmcm;
+    wire            clock_28_mmcm;
+    wire            locked_vga;
+    wire            dot_clock_28;
+    wire            dot_clock;
+
+    BUFG u_bufg_100     (.I(CLK100MHZ), .O(clock_100));
+
+    MMCME2_BASE #(
+        .CLKIN1_PERIOD      (10.0),
+        .DIVCLK_DIVIDE      (2),
+        .CLKFBOUT_MULT_F    (18.125),       // VCO at 906.25 MHz
+        .CLKOUT0_DIVIDE_F   (36.0),
+        .CLKOUT1_DIVIDE     (32)
+    ) u_mmcm_vga (
+        .CLKIN1     (clock_100),
+        .CLKFBIN    (clkfb_vga),
+        .CLKFBOUT   (clkfb_vga_out),
+        .CLKFBOUTB  (),
+        .CLKOUT0    (clock_25_mmcm),
+        .CLKOUT0B   (),
+        .CLKOUT1    (clock_28_mmcm),
+        .CLKOUT1B   (),
+        .CLKOUT2    (),
+        .CLKOUT2B   (),
+        .CLKOUT3    (),
+        .CLKOUT3B   (),
+        .CLKOUT4    (),
+        .CLKOUT5    (),
+        .CLKOUT6    (),
+        .LOCKED     (locked_vga),
+        .PWRDWN     (1'b0),
+        .RST        (1'b0)
+    );
+
+    BUFG    u_bufg_fb_vga   (.I(clkfb_vga_out), .O(clkfb_vga));
+    BUFGMUX u_bufg_dot      (.I0(clock_25_mmcm), .I1(clock_28_mmcm), .S(dot_clock_28), .O(dot_clock));
+
+
+    //
+    // POWER GOOD: goes high once the clocks are locked, the DDR2 is ready and the button
     // has been up for the whole delay
     //
     (* ASYNC_REG = "TRUE" *)
@@ -143,7 +205,7 @@ module nexys_a7_top #(
     wire                            ddr2_ready;
 
     always_ff @(posedge clock) begin
-        locked_sync   <= {locked_sync[0], locked & ddr2_ready};
+        locked_sync   <= {locked_sync[0], locked & locked_vga & ddr2_ready};
         button_n_sync <= {button_n_sync[0], CPU_RESETN};
     end
 
@@ -228,6 +290,8 @@ module nexys_a7_top #(
     wire            sb4_sd_oe;
     wire    [7:0]   sb5_sd;
     wire            sb5_sd_oe;
+    wire    [7:0]   sb6_sd;
+    wire            sb6_sd_oe;
 
     wire    [23:0]  sa      = aen ? dma_sa : cpu_sa;
     wire            sbhe_n  = aen ? dma_sbhe_n : cpu_sbhe_n;
@@ -253,6 +317,7 @@ module nexys_a7_top #(
                                   sb3_sd_oe  ? {8'hFF, sb3_sd} :
                                   sb4_sd_oe  ? {8'hFF, sb4_sd} :
                                   sb5_sd_oe  ? {8'hFF, sb5_sd} :
+                                  sb6_sd_oe  ? {8'hFF, sb6_sd} :
                                   slot_sd_oe ? slot_sd : 16'hFFFF;
     wire    [15:0]  sd          = ~aen & (~memw_n | ~iow_n) ? cpu_sd :
                                   dma_odd & sb1_sd_oe ? {sb1_sd[15:8], sb1_sd[15:8]} : read_sd;
@@ -404,8 +469,8 @@ module nexys_a7_top #(
     //
     // Sheet 2: processor and bus control
     //
-    // The RAM and ROM of the board have 16 bits. All I/O so far has 8, and so does an
-    // address with nothing there, as no card pulls MEM CS16 or I/O CS16.
+    // The RAM and ROM of the board have 16 bits. The VGA and all I/O so far have
+    // 8, and so does an address with nothing there, as no card pulls MEM CS16 or I/O CS16.
     //
     wire            memory_cycle = ~cpu_memr_n | ~cpu_memw_n;
 
@@ -497,13 +562,15 @@ module nexys_a7_top #(
     // Sheet 4: interrupts, DMA, timer and system control
     //
     wire            rtc_irq;
+    wire            vga_irq;
+    wire            vga_setup_n;
     wire    [7:0]   post_code;
 
     sb4 u_sb4 (
         .clock          (clock),
         .reset          (reset),
 
-        .irq            ({3'b000, mouse_irq, 3'b000, rtc_irq, 6'b000000, keyboard_irq, 1'b0}),
+        .irq            ({3'b000, mouse_irq, 2'b00, vga_irq, rtc_irq, 6'b000000, keyboard_irq, 1'b0}),
         .inta_n         (inta_n),
         .intr           (intr),
 
@@ -539,6 +606,7 @@ module nexys_a7_top #(
         .password_lock  (password_lock),
         .ram_sel        (ram_sel),
         .bank_on        (bank_on),
+        .vga_setup_n    (vga_setup_n),
 
         .post_code      (post_code)
     );
@@ -564,6 +632,54 @@ module nexys_a7_top #(
 
         .rtc_irq        (rtc_irq)
     );
+
+
+    //
+    // Sheet 6: VGA
+    //
+    wire    [5:0]   red;
+    wire    [5:0]   green;
+    wire    [5:0]   blue;
+    wire            hsync;
+    wire            vsync;
+
+    sb6 #(
+        .MAP_ADDR_BITS  (VGA_MAP_BITS)
+    ) u_sb6 (
+        .clock          (clock),
+        .reset          (reset),
+
+        .sa             (sa),
+        .aen            (aen),
+        .memr_n         (memr_n),
+        .memw_n         (memw_n),
+        .ior_n          (ior_n),
+        .iow_n          (iow_n),
+        .sd_in          (write_sd[7:0]),
+        .sd_out         (sb6_sd),
+        .sd_oe          (sb6_sd_oe),
+
+        .vga_setup_n    (vga_setup_n),
+        .vga_irq        (vga_irq),
+
+        .dot_clock_28   (dot_clock_28),
+        .dot_clock      (dot_clock),
+
+        .red            (red),
+        .green          (green),
+        .blue           (blue),
+        .hsync          (hsync),
+        .vsync          (vsync)
+    );
+
+    // Out of flip-flops, so that all pins change together
+    always_ff @(posedge dot_clock) begin
+        VGA_R  <= red[5:2];
+        VGA_G  <= green[5:2];
+        VGA_B  <= blue[5:2];
+        VGA_HS <= hsync;
+        VGA_VS <= vsync;
+    end
 
 
     //

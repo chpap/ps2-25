@@ -51,6 +51,7 @@ module system_tb;
         .MOUSE_DATA (mouse_data),
         .ddr2_dq(), .ddr2_dqs_p(), .ddr2_dqs_n(), .ddr2_addr(), .ddr2_ba(), .ddr2_ras_n(), .ddr2_cas_n(),
         .ddr2_we_n(), .ddr2_ck_p(), .ddr2_ck_n(), .ddr2_cke(), .ddr2_cs_n(), .ddr2_dm(), .ddr2_odt(),
+        .VGA_R(), .VGA_G(), .VGA_B(), .VGA_HS(), .VGA_VS(),
         .AUD_PWM    (aud_pwm),
         .AUD_SD     (aud_sd)
     );
@@ -152,7 +153,7 @@ module system_tb;
     always @(negedge clock) begin
         if ($countones(cpu_commands) > 1) check($countones(cpu_commands), 1, "CPU commands at once");
         if (dut.aen && command) check(1, 0, "CPU command during DMA");
-        if ($countones({dut.sb1_sd_oe, dut.sb3_sd_oe, dut.sb4_sd_oe, dut.sb5_sd_oe, card_oe}) > 1 && ~dut.aen)
+        if ($countones({dut.sb1_sd_oe, dut.sb3_sd_oe, dut.sb4_sd_oe, dut.sb5_sd_oe, dut.sb6_sd_oe, card_oe}) > 1 && ~dut.aen)
             check(1, 0, "two drivers on the data bus");
         if (command && prev_command) check(dut.sa, prev_sa, "address during a command");
         prev_command = command;

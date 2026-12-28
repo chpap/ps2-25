@@ -80,6 +80,9 @@ module sb4 (
     output  wire    [2:0]   ram_sel,
     output  wire    [4:0]   bank_on,
 
+    // VGA, sheet 6
+    output  wire            vga_setup_n,
+
     output  logic   [7:0]   post_code
 );
 
@@ -197,6 +200,8 @@ module sb4 (
 
     assign  ram_sel  = setup_103[2:0];
     assign  bank_on = setup_104;
+
+    assign  vga_setup_n = setup_n[0];
 
 
     //

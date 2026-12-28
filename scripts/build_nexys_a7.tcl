@@ -65,6 +65,11 @@ add_files -fileset constrs_1 -norecurse $repo/boards/nexys_a7.xdc
 set_property include_dirs [list $kf/KF8237/HDL $kf/KF8253/HDL $kf/KF8259/HDL] \
     [current_fileset]
 set_property top nexys_a7_top [current_fileset]
+if {$mode eq "50t"} {
+    # It has 75 blocks of RAM, and the ROM and 256 KB of video memory take 96
+    puts "The A7-50T has room for 128 KB of video memory only: no 640 x 480 modes"
+    set_property generic VGA_MAP_BITS=15 [current_fileset]
+}
 
 # Start a run, and stop here if it fails
 proc run {name what args} {

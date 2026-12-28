@@ -15,6 +15,7 @@
         .equ    NMIS, 0x0506
         .equ    KEYS, 0x0508            # RAM: bytes from the keyboard, then the mouse
         .equ    KEY_COUNT, 0x050E
+        .equ    VGA_COUNT, 0x0512
         .equ    BUFFER, 0x1001          # an odd address on purpose
 
         .macro  STEP n
@@ -342,6 +343,8 @@ step4:  STEP    0x04
         cmp     word ptr [TICKS], 5
         jb      1b
 
+        cli                             # a request that goes away as the CPU answers it
+                                        # gives the 8259A's stray interrupt 7
         mov     ax, 0x280A              # clock/calendar, 256 Hz. Its crystal runs fast in the
                                         # bench, so 1024 Hz would leave no time but for the handler
         call    cmos_write
@@ -349,12 +352,13 @@ step4:  STEP    0x04
         call    cmos_write
         mov     al, 0x0C
         call    cmos_read
+        sti
 2:      hlt
         cmp     word ptr [CLOCKS], 3
         jb      2b
+        cli
         mov     ax, 0x020B
         call    cmos_write
-        cli
         jmp     step7
 fail2:  jmp     fail
 
@@ -605,6 +609,96 @@ after_8042:
         test    al, 0x04
         jz      fail4
 
+        #
+        # 14: the VGA: setup, a word at a time to its 8-bit registers, text memory and
+        # the interrupt
+        #
+        STEP    0x14
+        mov     dx, 0x03CC
+        in      al, dx                  # nothing there yet
+        cmp     al, 0xFF
+        jne     fail5
+        mov     al, 0xDF
+        out     0x94, al
+        mov     dx, 0x0102
+        mov     al, 0x01
+        out     dx, al
+        mov     al, 0xFF
+        out     0x94, al
+        mov     dx, 0x03C3
+        mov     al, 0x01
+        out     dx, al
+        mov     dx, 0x03C2
+        mov     al, 0x63
+        out     dx, al
+        mov     dl, 0xCC
+        in      al, dx
+        cmp     al, 0x63
+        jne     fail5
+        mov     dl, 0xC4
+        mov     ax, 0x0302              # maps 0 and 1
+        out     dx, ax
+        mov     ax, 0x0204              # odd/even
+        out     dx, ax
+        in      ax, dx
+        cmp     ax, 0x0204
+        jne     fail5
+        mov     dl, 0xCE
+        mov     ax, 0x1005
+        out     dx, ax
+        mov     ax, 0x0E06              # at B8000
+        out     dx, ax
+        mov     ax, 0xFF08
+        out     dx, ax
+
+        push    ds                      # 256 words of the ROM there and back
+        mov     ax, 0xB800
+        mov     es, ax
+        push    cs
+        pop     ds
+        cld
+        sub     si, si
+        sub     di, di
+        mov     cx, 256
+        rep     movsw
+        sub     si, si
+        sub     di, di
+        mov     cx, 256
+        repe    cmpsw
+        pop     ds
+        jne     fail5
+        mov     ax, es:[1]              # a word at an odd address
+        mov     bl, cs:[1]
+        mov     bh, cs:[2]
+        cmp     ax, bx
+        jne     fail5
+
+        mov     word ptr [VGA_COUNT], 0
+        mov     word ptr [0x71*4], offset vga_int
+        mov     word ptr [0x71*4+2], ROM_SEG
+        mov     al, 0xFB                # cascade
+        out     0x21, al
+        mov     al, 0xFD                # VGA
+        out     0xA1, al
+        mov     dl, 0xD4                # frames of two lines, with the retrace in line 1
+        mov     ax, 0x0110
+        out     dx, ax
+        mov     ax, 0x8017
+        out     dx, ax
+        mov     ax, 0x0011              # clear the interrupt, and turn it on
+        out     dx, ax
+        mov     ax, 0x1011
+        out     dx, ax
+        sti
+        sub     cx, cx
+1:      cmp     word ptr [VGA_COUNT], 3
+        jae     2f
+        loop    1b
+fail5:  jmp     fail
+2:      cli
+        mov     al, 0xFF
+        out     0xA1, al
+
         STEP    0xAA
         hlt
         jmp     fail4
@@ -656,6 +750,27 @@ wait_keys:
         loop    1b
         jmp     fail
 2:      ret
+
+        # The flag has to go off and on again for the next one. After the third it stays
+        # off, as they come faster than this runs.
+vga_int:
+        push    ax
+        push    dx
+        inc     word ptr ss:[VGA_COUNT]
+        mov     dx, 0x03D4
+        mov     ax, 0x0011
+        out     dx, ax
+        cmp     word ptr ss:[VGA_COUNT], 3
+        jae     1f
+        mov     ax, 0x1011
+        out     dx, ax
+1:
+        mov     al, 0x20
+        out     0xA0, al
+        out     0x20, al
+        pop     dx
+        pop     ax
+        iret
 
 mouse_int:
         push    ax

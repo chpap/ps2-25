@@ -4,8 +4,9 @@
 
 `timescale 1ns/1ps
 
-// Only as good as the benches need. The frequency of CLKOUT0 follows the
-// parameters that the top file sets.
+// Only as good as the benches need. The frequencies of CLKOUT0 and CLKOUT1 follow the
+// parameters that the top file sets. A CLKOUT1 of more than 100 MHz stays low, as the
+// memory controller below does not need it, and it would only take time.
 module MMCME2_BASE #(
     parameter real  CLKIN1_PERIOD       = 0.0,
     parameter       DIVCLK_DIVIDE       = 1,
@@ -20,18 +21,30 @@ module MMCME2_BASE #(
     output  LOCKED
 );
     reg     out0 = 1'b0;
+    reg     out1 = 1'b0;
     reg     lock = 1'b0;
 
-    always #(CLKIN1_PERIOD * DIVCLK_DIVIDE * CLKOUT0_DIVIDE_F / CLKFBOUT_MULT_F / 2.0) out0 = ~out0;
+    localparam real VCO_PERIOD = CLKIN1_PERIOD * DIVCLK_DIVIDE / CLKFBOUT_MULT_F;
+
+    always #(VCO_PERIOD * CLKOUT0_DIVIDE_F / 2.0) out0 = ~out0;
+    generate
+        if (VCO_PERIOD * CLKOUT1_DIVIDE > 10.0)
+            always #(VCO_PERIOD * CLKOUT1_DIVIDE / 2.0) out1 = ~out1;
+    endgenerate
     initial #500 lock = 1'b1;
 
     assign  CLKOUT0  = out0;
+    assign  CLKOUT1  = out1;
     assign  CLKFBOUT = CLKIN1;
     assign  LOCKED   = lock;
 endmodule
 
 module BUFG (input I, output O);
     assign O = I;
+endmodule
+
+module BUFGMUX (input I0, I1, S, output O);
+    assign O = S ? I1 : I0;
 endmodule
 
 // The memory controller, as far as ddr2_ram.sv can tell: its clock, 16 MB of memory,
