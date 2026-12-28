@@ -1,0 +1,3 @@
+[submodule "rtl/SPK286"]
+	path = rtl/SPK286
+	url = https://github.com/aitorgomez-net/SPK286.git
