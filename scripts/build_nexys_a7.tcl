@@ -49,7 +49,6 @@ if {![file exists $cpu/rtl/spk286.sv]} {
 set kf $repo/rtl/KFPC-XT/HDL
 set sources [concat \
     [glob $repo/boards/*.sv $repo/rtl/misc/*.sv $cpu/rtl/*.sv] \
-    $cpu/rtl/native/spk286_native.sv \
     $cpu/microcode/generated/spk286_microcode_pkg.sv \
     $cpu/microcode/generated/spk286_microcode_rom.sv \
     $cpu/microcode/generated/spk286_microcode_sync_rom.sv \

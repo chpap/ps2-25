@@ -22,7 +22,6 @@ SOURCES="$CPU/microcode/generated/spk286_microcode_pkg.sv
          $CPU/rtl/spk286_protected_pkg.sv
          $CPU/rtl/spk286_tss_pkg.sv
          $(ls $CPU/rtl/*.sv | grep -v '_pkg\.sv$')
-         $CPU/rtl/native/spk286_native.sv
          $(ls $KF/KF8237/HDL/*.sv $KF/KF8259/HDL/*.sv)
          $KF/KF8253/HDL/KF8253.sv
          $KF/KF8253/HDL/KF8253_Control_Logic.sv

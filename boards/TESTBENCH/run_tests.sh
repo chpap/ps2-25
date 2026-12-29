@@ -58,6 +58,16 @@ if [[ system == *"$FILTER"* ]]; then
     report system "$log"
 fi
 
+if [[ cpu_hold == *"$FILTER"* ]]; then
+    dir=$BUILD_DIR/cpu_hold; log=$dir/run.log
+    mkdir -p "$dir"
+    { verilator --binary --timing -j 2 -O3 -Wno-fatal -Wno-lint -Wno-style --top-module cpu_hold_tb \
+          --Mdir "$dir/obj" -o cpu_hold_tb boards/TESTBENCH/cpu_hold_tb.sv \
+          $(echo "$SOURCES" | grep SPK286) rtl/misc/spk286_native.sv \
+          && timeout 300 "$dir/obj/cpu_hold_tb"; } > "$log" 2>&1
+    report cpu_hold "$log"
+fi
+
 if [[ ddr2_ram == *"$FILTER"* ]]; then
     dir=$BUILD_DIR/ddr2_ram; log=$dir/run.log
     mkdir -p "$dir"
