@@ -6,7 +6,7 @@
 // November 1991, sheet 2, and the VL82C101B data sheet. The Model 25 286 has nearly
 // the same board.
 //
-//   ZM36  80286          SPK286 with 80286 pins             spk286_native
+//   ZM36  80286          SPK286 with 80286 pins             spk286_native, in rtl/misc
 //   ZM1   80287          empty socket                       not here
 //   ZM6   VL82C101B      system controller: ready, reset    i82284
 //                        and bus commands                   i82288
