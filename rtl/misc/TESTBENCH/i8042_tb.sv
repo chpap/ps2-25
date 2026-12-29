@@ -241,7 +241,17 @@ module i8042_tb;
         // Keyboard to host, translated
         command(8'h60); data(8'h65);            // keyboard on, mouse off, interrupt on
         #(200 * US);
+        irq1 = 0;
         command(8'hE0); expect_byte(8'h01, 0, "test pins, keyboard on");
+        command(8'h20); expect_byte(8'h65, 0, "command byte with the interrupt on");
+        command(8'hC0); expect_byte(8'hB7, 0, "input port with the interrupt on");
+        command(8'hD0); expect_byte(8'h4B, 0, "output port with the interrupt on");
+        check(irq1, 0, "no interrupt for the answers to 20, C0, D0 and E0");
+        command(8'hA9); expect_byte(8'h00, 0, "mouse lines with the interrupt on");
+        command(8'hAB); expect_byte(8'h00, 0, "keyboard lines with the interrupt on");
+        command(8'hA4); expect_byte(8'hF1, 0, "password with the interrupt on");
+        command(8'hD2); data(8'h1E); expect_byte(8'h1E, 0, "byte as if from the keyboard");
+        check(irq1, 4, "interrupts for the answers to A9, AB, A4 and D2");
         irq1 = 0;
         fork
             device_send(0, 8'h1C, 1'b0);        // A down

@@ -48,6 +48,10 @@
 //   p2_out[4] and [5] are high while a byte of the         p2_out[6]  keyboard clock
 //   keyboard or the mouse waits and its interrupt is on    p2_out[7]  keyboard data
 //
+//   The answers to A4, A6, A9 and AB raise the keyboard interrupt too, but those to 20-3F, AA,
+//   C0, D0 and E0 do not (PS/1 Technical Reference, pages 3-6 to 3-9). IBM's diagnostics send
+//   20h with interrupts on, and would lose the answer to the BIOS.
+//
 //   p2_out[7:6] and [3:2] go through inverters that pull the lines low, so 1 pulls
 //   and 0 releases. The other pins are true.
 //
@@ -168,6 +172,7 @@ module i8042 #(
     logic   [7:0]   out_buffer;
     logic           out_full;
     logic           out_mouse;
+    logic           out_quiet;                  // no interrupt for this byte
     logic           out_timeout;
     logic           out_parity;
 
@@ -259,6 +264,7 @@ module i8042 #(
 
     logic   [7:0]   result;                     // for RETURN_BYTE
     logic           result_mouse;
+    logic           result_quiet;
     logic           result_timeout;
     logic           result_parity;
 
@@ -337,7 +343,8 @@ module i8042 #(
 
         case (state)
             IDLE: begin
-                answer <= 1'b0;
+                answer       <= 1'b0;
+                result_quiet <= 1'b0;
                 if (in_full & ~in_command) begin
                     //
                     // Data
@@ -398,8 +405,9 @@ module i8042 #(
                     timer          <= THINK;
                     casez (in_buffer)
                         8'b001?_????: begin
-                            result <= (in_buffer[4:0] == 5'd0) ? command_byte : ram[in_buffer[4:0]];
-                            state  <= RETURN_BYTE;
+                            result       <= (in_buffer[4:0] == 5'd0) ? command_byte : ram[in_buffer[4:0]];
+                            result_quiet <= 1'b1;
+                            state        <= RETURN_BYTE;
                         end
                         8'b011?_????, 8'hD1, 8'hD2, 8'hD3, 8'hD4:
                             pending <= in_buffer;
@@ -428,6 +436,7 @@ module i8042 #(
                             command_byte <= 8'h70;
                             port         <= 2'b11;
                             result       <= 8'h55;
+                            result_quiet <= 1'b1;
                             state        <= RETURN_BYTE;
                         end
                         8'hA9, 8'hAB: begin
@@ -436,18 +445,21 @@ module i8042 #(
                             state <= TEST_LINES;
                         end
                         8'hC0: begin
-                            result <= p1;
-                            state  <= RETURN_BYTE;
+                            result       <= p1;
+                            result_quiet <= 1'b1;
+                            state        <= RETURN_BYTE;
                         end
                         8'hC1, 8'hC2:
                             poll <= in_buffer[1:0];
                         8'hD0: begin
-                            result <= p2_out;
-                            state  <= RETURN_BYTE;
+                            result       <= p2_out;
+                            result_quiet <= 1'b1;
+                            state        <= RETURN_BYTE;
                         end
                         8'hE0: begin
-                            result <= {6'd0, lines[1:0]};
-                            state  <= RETURN_BYTE;
+                            result       <= {6'd0, lines[1:0]};
+                            result_quiet <= 1'b1;
+                            state        <= RETURN_BYTE;
                         end
                         8'b1111_????: begin
                             pulse_low <= ~in_buffer[1:0];
@@ -533,6 +545,7 @@ module i8042 #(
                 if ((timer == 15'd0) & (~out_full | in_full)) begin
                     out_buffer  <= result;
                     out_mouse   <= result_mouse;
+                    out_quiet   <= result_quiet;
                     out_timeout <= result_timeout;
                     out_parity  <= result_parity;
                     out_full    <= 1'b1;
@@ -629,6 +642,7 @@ module i8042 #(
             in_command      <= 1'b0;
             out_full        <= 1'b0;
             out_mouse       <= 1'b0;
+            out_quiet       <= 1'b0;
             out_timeout     <= 1'b0;
             out_parity      <= 1'b0;
             command_byte    <= 8'h70;
@@ -654,7 +668,8 @@ module i8042 #(
             p2_out <= 8'b0100_1011;             // both clocks held low
         else
             p2_out <= {data_low & ~mouse, ~clock_open[0],
-                       out_full & out_mouse & command_byte[1], out_full & ~out_mouse & command_byte[0],
+                       out_full & out_mouse & command_byte[1],
+                       out_full & ~out_mouse & ~out_quiet & command_byte[0],
                        ~clock_open[1], data_low & mouse,
                        port & ~pulse_low};
 
